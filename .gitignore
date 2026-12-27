@@ -1,0 +1,11 @@
+.gradle/
+build/
+out/
+.idea/
+.kotlin/
+.intellijPlatform/
+*.iml
+local.properties
+
+# Release artifacts are uploaded manually to GitHub Releases, not committed.
+release/

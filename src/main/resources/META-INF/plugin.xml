@@ -1,7 +1,7 @@
 <idea-plugin>
-    <id>com.example.videobackground</id>
+    <id>io.github.namie321.videobackground</id>
     <name>Video Background</name>
-    <vendor>Example</vendor>
+    <vendor url="https://github.com/namie321/video-background-pycharm_plugin">namie321</vendor>
 
     <description><![CDATA[
         <p>Animated video background for the PyCharm IDE window.</p>
@@ -12,6 +12,14 @@
         the IDE loses focus, is minimized or enters Power Save Mode. FFmpeg native libraries
         are bundled with the plugin.</p>
     ]]></description>
+
+    <change-notes><![CDATA[
+        <ul>
+            <li>Initial release: full-window and editor-only background modes, MP4/WebM/MOV/WebP/APNG/AVIF support,
+                opacity/blur/darken, cover/contain/stretch fill modes, FPS limit, automatic decode-resolution
+                degradation, and pause on focus loss, minimize or Power Save Mode.</li>
+        </ul>
+    ]]></change-notes>
 
     <idea-version since-build="251"/>
 

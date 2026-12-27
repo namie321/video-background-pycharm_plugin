@@ -67,7 +67,7 @@ intellijPlatform {
     buildSearchableOptions = false
 
     pluginConfiguration {
-        id = "com.example.videobackground"
+        id = "io.github.namie321.videobackground"
         name = "Video Background"
         version = "1.0.0"
 
