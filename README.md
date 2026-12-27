@@ -7,6 +7,11 @@ A PyCharm plugin that plays a video or animated image as a background layer of t
 
 The plugin uses JavaCV/FFmpeg for decoding and IntelliJ's `IdeBackgroundUtil.createTemporaryBackgroundTransform` for painting. Native FFmpeg libraries for Windows, macOS and Linux are bundled in the plugin archive.
 
+## Installation
+
+- **JetBrains Marketplace:** <https://plugins.jetbrains.com/plugin/37858-video-background> — in PyCharm open **Settings → Plugins → Marketplace**, search for **Video Background** and click **Install**.
+- **GitHub Release:** download `video-background-plugin-1.0.0.zip` from <https://github.com/namie321/video-background-pycharm_plugin/releases> and use **Settings → Plugins → ⚙ → Install Plugin from Disk...**.
+
 ## Requirements
 
 - PyCharm 2025.1 or newer (build `251+`, plugin `until-build` is open-ended)
@@ -179,8 +184,8 @@ demo/         demo.mp4, demo-project/, working-1.png, working-2.png,
 
 ## Distribution
 
-- **GitHub Releases**: attach the zip produced by `buildPlugin` (`build/distributions/video-background-plugin-1.0.0.zip`).
-- **JetBrains Marketplace**: upload the same zip, fill in the plugin description, compatibility (PyCharm 2025.1+, build 251+), screenshots and contact/vendor information.
+- **GitHub Releases**: <https://github.com/namie321/video-background-pycharm_plugin/releases> (zip produced by `buildPlugin`).
+- **JetBrains Marketplace**: <https://plugins.jetbrains.com/plugin/37858-video-background> (PyCharm 2025.1+, build 251+).
 
 The plugin descriptor declares only `com.intellij.modules.platform`, so it can be installed in PyCharm 2025.1+ without extra plugin dependencies.
 
