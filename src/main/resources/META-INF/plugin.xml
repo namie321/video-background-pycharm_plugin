@@ -1,0 +1,40 @@
+<idea-plugin>
+    <id>com.example.videobackground</id>
+    <name>Video Background</name>
+    <vendor>Example</vendor>
+
+    <description><![CDATA[
+        <p>Animated video background for the PyCharm IDE window.</p>
+        <p>Supports MP4, WebM, MOV, animated WebP, APNG and AVIF files rendered behind
+        the IDE interface (below editors, tool windows, panels and controls).</p>
+        <p>Configurable full-window or editor-only display area, opacity, blur, darkening,
+        fill mode, FPS limit and decode resolution. Playback is automatically paused when
+        the IDE loses focus, is minimized or enters Power Save Mode. FFmpeg native libraries
+        are bundled with the plugin.</p>
+    ]]></description>
+
+    <idea-version since-build="251"/>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <applicationService
+                serviceImplementation="com.example.videobackground.settings.VideoBackgroundSettingsService"/>
+        <applicationService
+                serviceImplementation="com.example.videobackground.core.VideoBackgroundService"/>
+
+        <applicationConfigurable
+                id="com.example.videobackground.settings"
+                parentId="appearance"
+                displayName="Video Background"
+                instance="com.example.videobackground.settings.SettingsConfigurable"/>
+
+        <postStartupActivity
+                implementation="com.example.videobackground.core.VideoBackgroundStartupActivity"/>
+    </extensions>
+
+    <applicationListeners>
+        <listener class="com.example.videobackground.core.AppLifecycleBridge"
+                  topic="com.intellij.ide.AppLifecycleListener"/>
+    </applicationListeners>
+</idea-plugin>
