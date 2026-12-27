@@ -144,23 +144,6 @@ Run a development IDE instance with the plugin installed:
 9. Disable the plugin in **Settings → Plugins** (or turn off `enabled`); the background and all visual effects disappear and the normal IDE background is restored.
 10. Point `videoPath` at a missing or invalid file; verify the IDE stays responsive, no EDT exception is thrown and the background simply stays absent.
 
-See [SPEC.md](SPEC.md) for the detailed technical specification and implementation mapping.
-
-## Demo project and screenshots
-
-`demo/` contains a ready-to-use demonstration:
-
-- `demo/demo.mp4` — looping 12-second 960x540 animated MP4 (recorded with the bundled FFmpeg).
-- `demo/demo-project/` — small PyCharm project (`main.py`, `README.md`) used to show the background behind real UI.
-- `demo/working-1.png`, `demo/working-2.png` — full-window mode screenshots of the `runIde` instance taken 1.2 s apart, showing the animated background behind the project tree, toolbars and editor while text stays readable.
-- `demo/editor-mode-1.png`, `demo/editor-mode-2.png` — editor-mode screenshots taken 1.2 s apart, showing the same animation restricted to the editor area while the project tree and toolbars stay on the normal theme background.
-
-Run the demo with `runIde` and configure **Settings → Appearance & Behavior → Video Background** with `videoPath=...\demo\demo.mp4`, `opacity=38`, `blurRadius=2`, `darken=8`, `fpsLimit=24`, `decodeResolution=1280x720`, and either **Full window** or **Editor area only**:
-
-```powershell
-.\gradlew.bat runIde --args="D:\studying\it\project\demo\demo-project"
-```
-
 ## Project layout
 
 ```
@@ -178,8 +161,6 @@ src/test/kotlin/com/example/videobackground/
   core/       FpsLimiterTest, FillGeometryTest, PauseControllerTest,
               FrameBufferTest, SlowFrameDetectorTest, BackgroundPainterTest
   settings/   SettingsStateTest
-demo/         demo.mp4, demo-project/, working-1.png, working-2.png,
-              editor-mode-1.png, editor-mode-2.png
 ```
 
 ## Distribution
@@ -188,8 +169,6 @@ demo/         demo.mp4, demo-project/, working-1.png, working-2.png,
 - **JetBrains Marketplace**: <https://plugins.jetbrains.com/plugin/37858-video-background> (PyCharm 2025.1+, build 251+).
 
 The plugin descriptor declares only `com.intellij.modules.platform`, so it can be installed in PyCharm 2025.1+ without extra plugin dependencies.
-
-Step-by-step GitHub publishing instructions are in [PUBLISHING.md](PUBLISHING.md).
 
 ## License
 
