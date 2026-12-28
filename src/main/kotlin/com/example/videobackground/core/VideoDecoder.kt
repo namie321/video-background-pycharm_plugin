@@ -1,13 +1,48 @@
 package com.example.videobackground.core
 
 import com.intellij.openapi.diagnostic.Logger
+import org.bytedeco.ffmpeg.global.avutil.AV_PIX_FMT_ABGR
 import org.bytedeco.javacv.FFmpegFrameGrabber
-import org.bytedeco.javacv.Frame
 import org.bytedeco.javacv.Java2DFrameConverter
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+
+internal interface FrameSource : AutoCloseable {
+    val width: Int
+    val height: Int
+    val frameRate: Double
+    fun grabImage(): BufferedImage?
+    override fun close()
+}
+
+private class FFmpegFrameSource(
+    private val grabber: FFmpegFrameGrabber,
+    private val converter: Java2DFrameConverter = Java2DFrameConverter(),
+) : FrameSource {
+    override val width: Int get() = grabber.imageWidth
+    override val height: Int get() = grabber.imageHeight
+    override val frameRate: Double get() = grabber.frameRate
+
+    override fun grabImage(): BufferedImage? {
+        while (true) {
+            val frame = grabber.grabImage() ?: return null
+            val image = try {
+                converter.getBufferedImage(frame)
+            } finally {
+                try {
+                    frame.close()
+                } catch (_: Throwable) {
+                    // Ignore native frame cleanup errors.
+                }
+            }
+            if (image != null) return image
+        }
+    }
+
+    override fun close() = releaseGrabber(grabber)
+}
 
 /**
  * Single-threaded FFmpeg/JavaCV decoder.
@@ -96,9 +131,8 @@ class VideoDecoder(
     }
 
     private fun decodeLoop() {
-        val converter = Java2DFrameConverter()
-        var grabber: FFmpegFrameGrabber? = null
-        var grabberPath: String? = null
+        var source: FrameSource? = null
+        var sourcePath: String? = null
         var framesDecoded = 0
         var frameRate = DEFAULT_FRAME_RATE
 
@@ -115,61 +149,61 @@ class VideoDecoder(
                 val cfg = snapshot.first
                 val currentEpoch = snapshot.second
 
-                if (grabber != null && grabberPath != cfg.videoPath) {
-                    releaseGrabber(grabber)
-                    grabber = null
-                    grabberPath = null
+                if (source != null && sourcePath != cfg.videoPath) {
+                    releaseSource(source)
+                    source = null
+                    sourcePath = null
                     framesDecoded = 0
                 }
 
-                if (grabber == null) {
+                if (source == null) {
                     try {
-                        val opened = openGrabber(cfg.videoPath)
-                        grabber = opened
-                        grabberPath = cfg.videoPath
+                        val opened = openSource(cfg.videoPath)
+                        source = opened
+                        sourcePath = cfg.videoPath
                         framesDecoded = 0
                         frameRate = opened.frameRate
                             .takeIf { it.isFinite() && it in 1.0..MAX_SOURCE_FPS }
                             ?: DEFAULT_FRAME_RATE
                         logger.info(
                             "Video background decoder opened '${cfg.videoPath}' " +
-                                "(${opened.imageWidth}x${opened.imageHeight}, fps=$frameRate)",
+                                "(${opened.width}x${opened.height}, fps=$frameRate)",
                         )
                     } catch (t: Throwable) {
                         if (t is InterruptedException || closed) break
                         logger.warn("Cannot open video background source '${cfg.videoPath}': ${t.message}", t)
-                        grabber = null
-                        grabberPath = null
+                        source = null
+                        sourcePath = null
                         waitForConfigChange(currentEpoch)
                         continue
                     }
                 }
 
-                val activeGrabber = grabber ?: continue
+                val activeSource = source ?: continue
                 val ready = synchronized(lock) {
                     !closed && !paused && config != null && config!!.videoPath == cfg.videoPath
                 }
                 if (!ready) continue
 
-                val frame: Frame? = try {
-                    activeGrabber.grabImage()
+                val rawImage: BufferedImage? = try {
+                    activeSource.grabImage()
                 } catch (t: Throwable) {
                     if (t is InterruptedException) break
                     logger.warn("Video background decode error for '${cfg.videoPath}': ${t.message}", t)
-                    releaseGrabber(grabber)
-                    grabber = null
-                    grabberPath = null
+                    releaseSource(source)
+                    source = null
+                    sourcePath = null
                     framesDecoded = 0
                     waitForConfigChange(currentEpoch)
                     continue
                 }
 
-                if (frame == null) {
+                if (rawImage == null) {
                     val hadFrames = framesDecoded > 0
                     val decodedCount = framesDecoded
-                    releaseGrabber(grabber)
-                    grabber = null
-                    grabberPath = null
+                    releaseSource(source)
+                    source = null
+                    sourcePath = null
                     framesDecoded = 0
 
                     if (!hadFrames) {
@@ -184,7 +218,7 @@ class VideoDecoder(
 
                 try {
                     framesDecoded++
-                    val image = convertAndFit(converter, frame, cfg.maxWidth, cfg.maxHeight)
+                    val image = convertAndFit(rawImage, cfg.maxWidth, cfg.maxHeight)
                     if (image != null) {
                         synchronized(lock) {
                             val current = config
@@ -195,12 +229,6 @@ class VideoDecoder(
                     }
                 } catch (t: Throwable) {
                     logger.warn("Video background frame conversion failed: ${t.message}", t)
-                } finally {
-                    try {
-                        frame.close()
-                    } catch (_: Throwable) {
-                        // Ignore native frame cleanup errors.
-                    }
                 }
 
                 pace(frameRate, cfg.videoPath)
@@ -212,24 +240,36 @@ class VideoDecoder(
                 logger.error("Video background decoder loop failed", t)
             }
         } finally {
-            releaseGrabber(grabber)
-            if (grabber != null && grabberPath != null) {
-                logger.info("Video background decoder stopped for '$grabberPath'")
+            releaseSource(source)
+            if (source != null && sourcePath != null) {
+                logger.info("Video background decoder stopped for '$sourcePath'")
             }
         }
     }
 
+    private fun openSource(path: String): FrameSource {
+        if (path.substringAfterLast('.', "").equals("webp", ignoreCase = true)) {
+            try {
+                AnimatedWebPSource.open(path)?.let { return it }
+            } catch (t: InterruptedException) {
+                throw t
+            } catch (t: Throwable) {
+                logger.warn("Cannot open animated WebP source '${path}': ${t.message}", t)
+            }
+        }
+        return FFmpegFrameSource(openGrabber(path))
+    }
+
     private fun openGrabber(path: String): FFmpegFrameGrabber {
-        val first = FFmpegFrameGrabber(path)
+        val first = newGrabber(path)
         try {
             first.start()
             return first
         } catch (firstError: Throwable) {
             releaseGrabber(first)
             val fallback = fallbackFormat(path) ?: throw firstError
-            val second = FFmpegFrameGrabber(path)
+            val second = newGrabber(path, fallback)
             try {
-                second.format = fallback
                 second.start()
                 return second
             } catch (secondError: Throwable) {
@@ -238,6 +278,22 @@ class VideoDecoder(
                 throw secondError
             }
         }
+    }
+
+    private fun newGrabber(path: String, format: String? = null): FFmpegFrameGrabber {
+        val grabber = FFmpegFrameGrabber(path)
+        if (format != null) grabber.format = format
+        if (preservesAlpha(path)) {
+            // Image formats may contain transparency; ABGR matches Java2DFrameConverter's
+            // 4-byte layout and keeps the alpha channel intact.
+            grabber.pixelFormat = AV_PIX_FMT_ABGR
+        }
+        return grabber
+    }
+
+    private fun preservesAlpha(path: String): Boolean {
+        val extension = path.substringAfterLast('.', "").lowercase()
+        return extension in ALPHA_IMAGE_EXTENSIONS
     }
 
     private fun fallbackFormat(path: String): String? {
@@ -252,12 +308,10 @@ class VideoDecoder(
     }
 
     private fun convertAndFit(
-        converter: Java2DFrameConverter,
-        frame: Frame,
+        raw: BufferedImage,
         maxWidth: Int?,
         maxHeight: Int?,
     ): BufferedImage? {
-        val raw = converter.getBufferedImage(frame) ?: return null
         val sourceWidth = raw.width
         val sourceHeight = raw.height
         if (sourceWidth <= 0 || sourceHeight <= 0) return null
@@ -318,23 +372,32 @@ class VideoDecoder(
         }
     }
 
-    private fun releaseGrabber(grabber: FFmpegFrameGrabber?) {
-        if (grabber == null) return
+    private fun releaseSource(source: FrameSource?) {
+        if (source == null) return
         try {
-            grabber.stop()
-        } catch (_: Throwable) {
-        }
-        try {
-            grabber.release()
+            source.close()
         } catch (_: Throwable) {
         }
     }
 
     companion object {
+        private val ALPHA_IMAGE_EXTENSIONS = setOf("webp", "apng", "avif", "png")
         private const val NANOS_PER_SECOND = 1_000_000_000.0
         private const val DEFAULT_FRAME_RATE = 24.0
         private const val MAX_SOURCE_FPS = 240.0
         private const val NO_FRAMES_RETRY_DELAY_MS = 1_000L
         private const val STILL_IMAGE_RELOAD_DELAY_MS = 750L
+    }
+}
+
+private fun releaseGrabber(grabber: FFmpegFrameGrabber?) {
+    if (grabber == null) return
+    try {
+        grabber.stop()
+    } catch (_: Throwable) {
+    }
+    try {
+        grabber.release()
+    } catch (_: Throwable) {
     }
 }
