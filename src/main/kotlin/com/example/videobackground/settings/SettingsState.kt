@@ -48,6 +48,18 @@ enum class DecodeResolution(val id: String, val maxWidth: Int?, val maxHeight: I
      */
     fun lower(): DecodeResolution? = entries.getOrNull(ordinal - 1)
 
+    /**
+     * Applies the auto-fallback for [ORIGINAL]: when the source exceeds the highest supported
+     * resolution (2560x1440, "2K") on either axis, [R2560x1440] is returned instead.
+     * Other selected resolutions are returned unchanged.
+     */
+    fun constrainedFor(sourceWidth: Int, sourceHeight: Int): DecodeResolution {
+        if (this != ORIGINAL || sourceWidth <= 0 || sourceHeight <= 0) return this
+        val maxWidth = R2560x1440.maxWidth ?: return this
+        val maxHeight = R2560x1440.maxHeight ?: return this
+        return if (sourceWidth > maxWidth || sourceHeight > maxHeight) R2560x1440 else this
+    }
+
     companion object {
         fun fromId(id: String?): DecodeResolution =
             entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: R1280x720

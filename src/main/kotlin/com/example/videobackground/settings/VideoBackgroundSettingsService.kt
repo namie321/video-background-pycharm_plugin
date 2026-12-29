@@ -22,6 +22,7 @@ val VIDEO_BACKGROUND_SETTINGS_TOPIC: Topic<SettingsChangedListener> =
     storages = [Storage("videobackground.xml")],
 )
 class VideoBackgroundSettingsService : PersistentStateComponent<SettingsState> {
+    @Volatile
     private var myState: SettingsState = SettingsState()
 
     override fun getState(): SettingsState = myState

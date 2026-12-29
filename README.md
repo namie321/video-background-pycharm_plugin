@@ -53,6 +53,8 @@ Open:
 
 All changes are applied live when you press **Apply** or **OK**; no IDE restart is required. Settings are persisted to `videobackground.xml` in the IDE configuration directory.
 
+When `original` is selected and the opened file exceeds the maximum supported resolution (2560×1440 / 2K) on either axis, the plugin automatically switches `decodeResolution` to `2560x1440` and persists that change.
+
 All numeric settings (**Opacity**, **Blur radius**, **Darken**, **FPS limit**) can be entered directly from the keyboard in their text fields; the sliders for opacity, blur and darken stay synchronized with the typed value. Out-of-range numbers are clamped to the allowed range, and invalid text reverts to the last valid value on Enter, focus loss or **Apply**.
 
 ### Display modes

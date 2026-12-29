@@ -54,6 +54,7 @@ private class FFmpegFrameSource(
 class VideoDecoder(
     private val buffer: FrameBuffer<BufferedImage>,
     private val logger: Logger = Logger.getInstance(VideoDecoder::class.java),
+    private val onSourceOpened: (path: String, width: Int, height: Int) -> Unit = { _, _, _ -> },
 ) : AutoCloseable {
     data class DecoderConfig(
         val videoPath: String,
@@ -169,6 +170,7 @@ class VideoDecoder(
                             "Video background decoder opened '${cfg.videoPath}' " +
                                 "(${opened.width}x${opened.height}, fps=$frameRate)",
                         )
+                        notifySourceOpened(cfg.videoPath, opened.width, opened.height)
                     } catch (t: Throwable) {
                         if (t is InterruptedException || closed) break
                         logger.warn("Cannot open video background source '${cfg.videoPath}': ${t.message}", t)
@@ -369,6 +371,14 @@ class VideoDecoder(
                 val nanos = (remaining % 1_000_000).toInt()
                 lock.wait(millis, nanos)
             }
+        }
+    }
+
+    private fun notifySourceOpened(path: String, width: Int, height: Int) {
+        try {
+            onSourceOpened(path, width, height)
+        } catch (t: Throwable) {
+            logger.warn("Video background source-open callback failed for '$path': ${t.message}", t)
         }
     }
 

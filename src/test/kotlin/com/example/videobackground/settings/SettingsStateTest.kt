@@ -103,6 +103,18 @@ class SettingsStateTest {
     }
 
     @Test
+    fun `original falls back to 2K only for sources above limits`() {
+        assertEquals(DecodeResolution.ORIGINAL, DecodeResolution.ORIGINAL.constrainedFor(2560, 1440))
+        assertEquals(DecodeResolution.ORIGINAL, DecodeResolution.ORIGINAL.constrainedFor(1920, 1080))
+        assertEquals(DecodeResolution.R2560x1440, DecodeResolution.ORIGINAL.constrainedFor(2561, 1440))
+        assertEquals(DecodeResolution.R2560x1440, DecodeResolution.ORIGINAL.constrainedFor(2560, 1441))
+        assertEquals(DecodeResolution.R2560x1440, DecodeResolution.ORIGINAL.constrainedFor(3840, 2160))
+        assertEquals(DecodeResolution.R2560x1440, DecodeResolution.ORIGINAL.constrainedFor(2160, 3840))
+        assertEquals(DecodeResolution.R1280x720, DecodeResolution.R1280x720.constrainedFor(3840, 2160))
+        assertEquals(DecodeResolution.ORIGINAL, DecodeResolution.ORIGINAL.constrainedFor(0, 0))
+    }
+
+    @Test
     fun `normalization clamps ranges`() {
         val state = SettingsState().apply {
             opacity = 150

@@ -46,7 +46,13 @@ class VideoBackgroundService : Disposable {
         Thread(runnable, "videobg-state").apply { isDaemon = true }
     }
     private val frameBuffer = FrameBuffer<BufferedImage>(FrameBuffer.MAX_CAPACITY)
-    private val decoder = VideoDecoder(frameBuffer, logger)
+    private val decoder = VideoDecoder(
+        buffer = frameBuffer,
+        logger = logger,
+        onSourceOpened = { path, width, height ->
+            postState { handleSourceOpened(path, width, height) }
+        },
+    )
     private val renderer = BackgroundRenderer(
         buffer = frameBuffer,
         onDegradeRequested = { postState { handleDegradeRequest() } },
@@ -67,6 +73,7 @@ class VideoBackgroundService : Disposable {
     private var currentSettings = SettingsState()
     private var active = false
     private var degradeResolution: DecodeResolution? = null
+    private var lastSourceDimensions: SourceDimensions? = null
     private var pauseInputs = PauseInputs()
     private lateinit var pauseController: PauseController
 
@@ -173,6 +180,9 @@ class VideoBackgroundService : Disposable {
         currentSettings = normalized
         active = normalized.enabled && normalized.videoPath.isNotBlank()
 
+        if (!active || pathChanged) {
+            lastSourceDimensions = null
+        }
         if (!active || pathChanged || resolutionChanged || activeChanged || displayModeChanged) {
             degradeResolution = null
         }
@@ -221,6 +231,7 @@ class VideoBackgroundService : Disposable {
         if (displayModeChanged) {
             requestRefreshFrames()
         }
+        limitOriginalResolutionIfNeeded()
     }
 
     private fun effectiveResolution(): DecodeResolution {
@@ -242,6 +253,36 @@ class VideoBackgroundService : Disposable {
             logger.info("Video background is running slowly: decode resolution lowered to ${next.id}")
         }
         renderer.resetPerformance()
+    }
+
+    private fun handleSourceOpened(path: String, width: Int, height: Int) {
+        if (disposed) return
+        val state = settingsService.currentState()
+        if (!state.enabled || state.videoPath != path) return
+        lastSourceDimensions = SourceDimensions(path, width, height)
+        limitOriginalResolutionIfNeeded()
+    }
+
+    /**
+     * When `original` is selected for a file larger than the highest supported resolution
+     * (2560x1440), persist the `2560x1440` setting so the UI and decoder both use 2K.
+     */
+    private fun limitOriginalResolutionIfNeeded() {
+        if (disposed) return
+        val state = settingsService.currentState()
+        if (!state.enabled || state.videoPath.isBlank()) return
+        if (state.decodeResolution != DecodeResolution.ORIGINAL) return
+        val source = lastSourceDimensions ?: return
+        if (source.path != state.videoPath) return
+        val limited = state.decodeResolution.constrainedFor(source.width, source.height)
+        if (limited == state.decodeResolution) return
+        logger.info(
+            "Video background source '${source.path}' is ${source.width}x${source.height}, " +
+                "above the 2560x1440 limit; decode resolution changed from original to ${limited.id}",
+        )
+        val updated = state.copy()
+        updated.decodeResolution = limited
+        settingsService.updateState(updated)
     }
 
     // ----- Frame registration (EDT) -----
@@ -432,6 +473,12 @@ class VideoBackgroundService : Disposable {
             }
         }
     }
+
+    private data class SourceDimensions(
+        val path: String,
+        val width: Int,
+        val height: Int,
+    )
 
     private class FrameBinding(
         val host: JComponent,
