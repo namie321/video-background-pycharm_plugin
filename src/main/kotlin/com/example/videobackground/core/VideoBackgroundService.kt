@@ -24,6 +24,8 @@ import java.awt.Window
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import java.awt.image.BufferedImage
+import java.lang.management.ManagementFactory
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import javax.swing.JComponent
@@ -42,8 +44,44 @@ class VideoBackgroundService : Disposable {
     private val application = ApplicationManager.getApplication()
     private val logger = Logger.getInstance(VideoBackgroundService::class.java)
 
+    private val workerThreads = CopyOnWriteArrayList<Thread>()
+    private val threadBean = ManagementFactory.getThreadMXBean()
+
+    private fun newWorkerThread(name: String, runnable: Runnable): Thread =
+        Thread(runnable, name).apply {
+            isDaemon = true
+            workerThreads.add(this)
+        }
+
+    private fun workerCpuTimeNanos(): Long {
+        if (!threadBean.isThreadCpuTimeSupported) return -1L
+        if (!threadBean.isThreadCpuTimeEnabled) {
+            val enabled = runCatching {
+                threadBean.isThreadCpuTimeEnabled = true
+                threadBean.isThreadCpuTimeEnabled
+            }.getOrDefault(false)
+            if (!enabled) return -1L
+        }
+        var total = 0L
+        var found = false
+        for (thread in workerThreads) {
+            val id = thread.threadId()
+            if (id <= 0) continue
+            val time = try {
+                threadBean.getThreadCpuTime(id)
+            } catch (_: Throwable) {
+                -1L
+            }
+            if (time >= 0) {
+                total += time
+                found = true
+            }
+        }
+        return if (found) total else -1L
+    }
+
     private val stateExecutor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "videobg-state").apply { isDaemon = true }
+        newWorkerThread("videobg-state", runnable)
     }
     private val frameBuffer = FrameBuffer<BufferedImage>(FrameBuffer.MAX_CAPACITY)
     private val decoder = VideoDecoder(
@@ -52,11 +90,17 @@ class VideoBackgroundService : Disposable {
         onSourceOpened = { path, width, height ->
             postState { handleSourceOpened(path, width, height) }
         },
+        threadFactory = { runnable -> newWorkerThread("videobg-decoder", runnable) },
     )
     private val renderer = BackgroundRenderer(
         buffer = frameBuffer,
         onDegradeRequested = { postState { handleDegradeRequest() } },
         logger = logger,
+        threadFactory = { runnable -> newWorkerThread("videobg-renderer", runnable) },
+        cpuTimeNanos = { workerCpuTimeNanos() },
+        onThrottleFactorChanged = { throttleFactor ->
+            postState { decoder.setThrottleFactor(throttleFactor) }
+        },
     )
 
     private val settingsService = application.getService(VideoBackgroundSettingsService::class.java)

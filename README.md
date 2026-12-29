@@ -83,12 +83,15 @@ Playback resumes automatically as soon as all active pause conditions are cleare
 ### Performance behavior
 
 - All decoding and image processing runs off the EDT; the EDT only executes a single prepared `drawImage` per repaint.
-- Three daemon threads are used in total: `videobg-state` (pause/state/settings), `videobg-decoder` (FFmpeg decode) and `videobg-renderer` (scaling, blur, darken, opacity).
+- Three daemon threads are used in total: `videobg-state` (pause/state/settings), `videobg-decoder` (single-threaded FFmpeg decode) and `videobg-renderer` (scaling, blur, darken, opacity).
 - The frame buffer holds at most 4 frames and never blocks: when full, the oldest frame is overwritten.
-- Output FPS is limited by `fpsLimit`.
+- Output FPS is limited by `fpsLimit`; missed frame slots are skipped instead of catching up in a burst.
+- Scaling, blur, darkening and opacity are fused into one pass at a bounded internal resolution (about 960×540 pixels, with the blur radius scaled to match), and prepared frames are pooled and reused. The EDT only upscales this lightweight frame to the window size.
+- Decoding uses FFmpeg's native scaler to the selected `decodeResolution`.
+- An adaptive CPU budget measures the plugin's own worker and EDT CPU time and keeps it below 20% of total machine CPU capacity: it first lowers internal render quality, then throttles output and decode frame rate, and recovers gradually once usage drops.
 - If 10 consecutive frames take longer than `2 × frame interval` (preparation + EDT paint), the effective decode resolution is automatically lowered by one step.
 
-> **CPU load warning:** decoding, scaling, blur and darkening all run on the CPU. High-resolution or high-FPS videos, large blur radii and large IDE windows can noticeably increase CPU usage, fan noise and laptop battery drain, and may cause UI lag on weaker machines. Start with a modest `fpsLimit` (24 or lower), a `decodeResolution` of `1280x720` or lower and a small `blurRadius`, and keep `pauseOnFocusLoss`, `pauseOnMinimize` and `pauseOnPowerSave` enabled. If the IDE becomes sluggish, reduce these settings or disable the background.
+> **CPU load warning:** decoding, scaling, blur and darkening all run on the CPU. The adaptive CPU budget keeps the plugin's own load within 20% of total machine CPU capacity by lowering render quality and, if needed, frame rate, but high-resolution videos, large blur radii and large IDE windows can still use a noticeable share of weaker CPUs. Start with a modest `fpsLimit` (24 or lower), a `decodeResolution` of `1280x720` or lower and a small `blurRadius`, and keep `pauseOnFocusLoss`, `pauseOnMinimize` and `pauseOnPowerSave` enabled. If the IDE becomes sluggish, reduce these settings or disable the background.
 
 ## Build, test and run
 

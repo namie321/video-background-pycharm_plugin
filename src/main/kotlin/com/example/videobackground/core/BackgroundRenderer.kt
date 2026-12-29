@@ -2,6 +2,7 @@ package com.example.videobackground.core
 
 import com.example.videobackground.settings.FillMode
 import com.intellij.openapi.diagnostic.Logger
+import java.awt.AlphaComposite
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
 import java.util.concurrent.RejectedExecutionException
@@ -10,6 +11,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.swing.JComponent
 import kotlin.math.roundToInt
 
@@ -25,7 +27,34 @@ internal data class RenderSignature(
     val config: RendererConfig,
     val width: Int,
     val height: Int,
+    val internalWidth: Int,
+    val internalHeight: Int,
 )
+
+internal class TargetImagePool {
+    private val entries = ArrayList<PooledImage>(MAX_ENTRIES)
+
+    /**
+     * Must be called while holding the target's painter frame lock, which serializes
+     * reuse checks with EDT pinning and publication.
+     */
+    fun acquire(width: Int, height: Int): PooledImage {
+        entries.removeAll { it.width != width || it.height != height }
+        val reusable = entries.firstOrNull { !it.published && !it.isPinned() }
+        if (reusable != null) return reusable
+        val created = PooledImage(width, height)
+        if (entries.size < MAX_ENTRIES) entries.add(created)
+        return created
+    }
+
+    fun clear() {
+        entries.clear()
+    }
+
+    companion object {
+        private const val MAX_ENTRIES = 4
+    }
+}
 
 class RenderTarget internal constructor(
     val host: JComponent,
@@ -34,32 +63,51 @@ class RenderTarget internal constructor(
     internal var lastRaw: BufferedImage? = null
     internal var lastSignature: RenderSignature? = null
     internal var sequence: Long = 0L
+    internal val imagePool = TargetImagePool()
 }
 
+private class PreparedImage(
+    val image: BufferedImage,
+    val pooled: PooledImage?,
+)
+
 /**
- * Single-threaded renderer. It wakes up at `1000 / fpsLimit` milliseconds, takes the
- * newest frame from [FrameBuffer], prepares a window-sized frame (fill mode, blur,
- * darkening, opacity) and publishes it to each registered [BackgroundPainter].
+ * Single-threaded renderer. It self-schedules ticks at `1000 / fpsLimit` milliseconds,
+ * takes the newest frame from [FrameBuffer], renders fill mode, blur, darkening and
+ * opacity at a bounded internal resolution, and publishes the result to each registered
+ * [BackgroundPainter], which upscales it to the window size during paint.
  *
  * Only one renderer thread is ever created. All heavy image work happens here,
  * never on the EDT.
+ *
+ * An adaptive CPU controller measures the CPU time of the plugin's threads plus paint
+ * time. If usage exceeds the configured budget (20% of total machine capacity), the
+ * internal render resolution is lowered step by step and, as a last resort, the output
+ * frame rate is throttled. Quality recovers gradually while CPU usage stays well below
+ * the budget.
  */
 class BackgroundRenderer(
     private val buffer: FrameBuffer<BufferedImage>,
     private val onDegradeRequested: () -> Unit = {},
     private val logger: Logger = Logger.getInstance(BackgroundRenderer::class.java),
+    private val threadFactory: (Runnable) -> Thread = { runnable ->
+        Thread(runnable, "videobg-renderer").apply { isDaemon = true }
+    },
+    private val cpuTimeNanos: () -> Long = { -1L },
+    private val onThrottleFactorChanged: (Double) -> Unit = {},
 ) {
     private val scheduler = ScheduledThreadPoolExecutor(
         1,
-        ThreadFactory { runnable ->
-            Thread(runnable, "videobg-renderer").apply { isDaemon = true }
-        },
+        ThreadFactory { runnable -> threadFactory(runnable) },
     ).apply {
         removeOnCancelPolicy = true
         executeExistingDelayedTasksAfterShutdownPolicy = false
     }
 
     private val limiter = FpsLimiter(DEFAULT_CONFIG.fpsLimit)
+    private val workspace = ImageWorkspace()
+    private val cpuController = CpuBudgetController()
+    private val paintNanosAccumulator = AtomicLong(0L)
 
     // Written by control tasks on the renderer thread, read by tick and config methods.
     @Volatile
@@ -67,10 +115,20 @@ class BackgroundRenderer(
 
     private val targets = ArrayList<RenderTarget>()
     private var lastRaw: BufferedImage? = null
+    @Volatile
     private var scheduled: ScheduledFuture<*>? = null
     private var running = false
     @Volatile
     private var closed = false
+
+    private var nextFrameDeadlineNanos = 0L
+    private var samplingInitialized = false
+    private var sampleBaselineWallNanos = 0L
+    private var sampleBaselineCpuNanos = -1L
+    private var sampleBaselineSelfWorkNanos = 0L
+    private var selfWorkNanos = 0L
+    @Volatile
+    private var adaptiveResetPending = false
 
     private val perfLock = Any()
     private val slowDetector = SlowFrameDetector()
@@ -100,6 +158,7 @@ class BackgroundRenderer(
             target.lastRaw = null
             target.lastSignature = null
             target.painter.clear()
+            target.painter.withFrameLock { target.imagePool.clear() }
         }
     }
 
@@ -115,13 +174,17 @@ class BackgroundRenderer(
         submit {
             if (running == shouldRun) return@submit
             running = shouldRun
-            if (shouldRun) limiter.reset()
+            if (shouldRun) {
+                limiter.reset()
+                resetAdaptiveState()
+            }
             reschedule()
         }
     }
 
     /**
      * Resets slow-frame statistics and allows future degradation requests.
+     * Adaptive CPU quality is reset on the renderer thread before the next sample.
      */
     fun resetPerformance() {
         synchronized(perfLock) {
@@ -129,6 +192,8 @@ class BackgroundRenderer(
             lastRecordedFrame = null
         }
         degradePending.set(false)
+        adaptiveResetPending = true
+        paintNanosAccumulator.set(0L)
     }
 
     fun shutdown() {
@@ -159,6 +224,7 @@ class BackgroundRenderer(
         if (normalized == config) return
         val fpsChanged = normalized.fpsLimit != config.fpsLimit
         config = normalized
+        resetAdaptiveState()
         if (fpsChanged) {
             limiter.updateFpsLimit(normalized.fpsLimit)
             synchronized(perfLock) { slowDetector.reset() }
@@ -166,16 +232,42 @@ class BackgroundRenderer(
         }
     }
 
+    private fun resetAdaptiveState() {
+        cpuController.reset()
+        samplingInitialized = false
+        sampleBaselineCpuNanos = -1L
+        adaptiveResetPending = false
+        paintNanosAccumulator.set(0L)
+        notifyAdaptiveSettings(cpuController.settings)
+    }
+
+    private fun notifyAdaptiveSettings(settings: AdaptiveRenderSettings) {
+        try {
+            onThrottleFactorChanged(settings.throttleFactor)
+        } catch (t: Throwable) {
+            logger.warn("Failed to notify adaptive render settings", t)
+        }
+    }
+
     private fun reschedule() {
         scheduled?.cancel(false)
         scheduled = null
+        nextFrameDeadlineNanos = System.nanoTime()
         if (!closed && running) {
-            scheduled = scheduler.scheduleAtFixedRate(
+            scheduleNext(0L)
+        }
+    }
+
+    private fun scheduleNext(delayNanos: Long) {
+        if (closed || !running) return
+        try {
+            scheduled = scheduler.schedule(
                 { tick() },
-                0L,
-                limiter.intervalNanos,
+                delayNanos.coerceAtLeast(0L),
                 TimeUnit.NANOSECONDS,
             )
+        } catch (_: RejectedExecutionException) {
+            scheduled = null
         }
     }
 
@@ -192,60 +284,147 @@ class BackgroundRenderer(
 
     private fun tick() {
         if (closed || !running) return
-        if (targets.isEmpty()) return
+        val tickStart = System.nanoTime()
+        try {
+            maybeSampleCpu(tickStart)
 
-        val cfg = config
-        val now = System.nanoTime()
-        if (!limiter.shouldDraw(now)) return
+            if (targets.isNotEmpty()) {
+                val freshRaw = buffer.pollLatest()
+                if (freshRaw != null) {
+                    lastRaw = freshRaw
+                }
+                val raw = lastRaw
+                if (raw != null) {
+                    val cfg = config
+                    val adaptive = cpuController.settings
+                    val intervalNanos = effectiveIntervalNanos(adaptive)
+                    for (target in targets) {
+                        if (!target.host.isDisplayable) continue
+                        val width = target.host.width
+                        val height = target.host.height
+                        if (width <= 0 || height <= 0) continue
 
-        val freshRaw = buffer.pollLatest()
-        if (freshRaw != null) {
-            lastRaw = freshRaw
+                        val internal = RenderSizing.internalSize(
+                            targetWidth = width,
+                            targetHeight = height,
+                            qualityScale = adaptive.qualityScale,
+                        )
+                        val signature = RenderSignature(
+                            config = cfg,
+                            width = width,
+                            height = height,
+                            internalWidth = internal.width,
+                            internalHeight = internal.height,
+                        )
+                        val rawChanged = raw !== target.lastRaw
+                        if (!rawChanged && signature == target.lastSignature) continue
+
+                        val start = System.nanoTime()
+                        val prepared = renderFrame(raw, internal, cfg, target)
+                        val prepareNanos = System.nanoTime() - start
+                        selfWorkNanos += prepareNanos
+
+                        target.lastRaw = raw
+                        target.lastSignature = signature
+                        target.sequence++
+                        val frame = RenderedFrame(
+                            image = prepared.image,
+                            prepareNanos = prepareNanos,
+                            frameIntervalNanos = intervalNanos,
+                            sequence = target.sequence,
+                            targetWidth = if (prepared.image === transparentImage) 1 else width,
+                            targetHeight = if (prepared.image === transparentImage) 1 else height,
+                        )
+                        frame.pooled = prepared.pooled
+                        target.painter.publish(frame)
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            logger.warn("Video background render tick failed", t)
+        } finally {
+            if (!closed && running) {
+                val after = System.nanoTime()
+                val interval = effectiveIntervalNanos(cpuController.settings)
+                val nextDeadline = nextFrameDeadlineNanos + interval
+                // When rendering or a long pause overran one or more frame slots, skip
+                // the missed slots instead of firing catch-up ticks back to back.
+                nextFrameDeadlineNanos = if (nextDeadline <= after) after + interval else nextDeadline
+                scheduleNext(nextFrameDeadlineNanos - after)
+            }
         }
-        val raw = lastRaw ?: return
+    }
 
-        val intervalNanos = limiter.intervalNanos
-        for (target in targets) {
-            if (!target.host.isDisplayable) continue
-            val width = target.host.width
-            val height = target.host.height
-            if (width <= 0 || height <= 0) continue
+    private fun effectiveIntervalNanos(adaptive: AdaptiveRenderSettings): Long {
+        val base = limiter.intervalNanos.toDouble()
+        return (base * adaptive.throttleFactor.coerceAtLeast(1.0))
+            .toLong()
+            .coerceAtLeast(1_000_000L)
+    }
 
-            val signature = RenderSignature(cfg, width, height)
-            val rawChanged = raw !== target.lastRaw
-            if (!rawChanged && signature == target.lastSignature) continue
+    private fun maybeSampleCpu(nowNanos: Long) {
+        if (adaptiveResetPending) {
+            adaptiveResetPending = false
+            resetAdaptiveState()
+        }
 
-            val start = System.nanoTime()
-            val image = renderFrame(raw, width, height, cfg)
-            val prepareNanos = System.nanoTime() - start
+        val cpuNow = cpuTimeNanos()
+        if (!samplingInitialized) {
+            sampleBaselineWallNanos = nowNanos
+            sampleBaselineCpuNanos = cpuNow
+            sampleBaselineSelfWorkNanos = selfWorkNanos
+            samplingInitialized = true
+            paintNanosAccumulator.set(0L)
+            return
+        }
 
-            target.lastRaw = raw
-            target.lastSignature = signature
-            target.sequence++
-            val frame = RenderedFrame(
-                image = image,
-                prepareNanos = prepareNanos,
-                frameIntervalNanos = intervalNanos,
-                sequence = target.sequence,
+        val elapsed = nowNanos - sampleBaselineWallNanos
+        if (elapsed < CPU_SAMPLE_WINDOW_NANOS) return
+
+        val paintNanos = paintNanosAccumulator.getAndSet(0L)
+        val workerCpuDelta = if (cpuNow >= 0 && sampleBaselineCpuNanos >= 0) {
+            (cpuNow - sampleBaselineCpuNanos).coerceAtLeast(0L)
+        } else {
+            (selfWorkNanos - sampleBaselineSelfWorkNanos).coerceAtLeast(0L)
+        }
+        sampleBaselineWallNanos = nowNanos
+        sampleBaselineCpuNanos = cpuNow
+        sampleBaselineSelfWorkNanos = selfWorkNanos
+
+        val previous = cpuController.settings
+        val changed = cpuController.onSample(workerCpuDelta + paintNanos, elapsed)
+        if (changed) {
+            val current = cpuController.settings
+            val percent = (cpuController.lastCpuFraction * 1000.0).roundToInt() / 10.0
+            logger.info(
+                "Video background adaptive render settings: quality=${current.qualityScale}, " +
+                    "throttle=${current.throttleFactor}, measured CPU=$percent% " +
+                    "(previous quality=${previous.qualityScale}, throttle=${previous.throttleFactor})",
             )
-            target.painter.publish(frame)
+            notifyAdaptiveSettings(current)
         }
     }
 
     private fun renderFrame(
         raw: BufferedImage,
-        targetWidth: Int,
-        targetHeight: Int,
+        internal: PixelSize,
         cfg: RendererConfig,
-    ): BufferedImage {
-        if (cfg.opacity <= 0) return transparentImage
+        target: RenderTarget,
+    ): PreparedImage {
+        if (cfg.opacity <= 0) return PreparedImage(transparentImage, null)
 
-        val canvas = BufferedImage(targetWidth, targetHeight, BufferedImage.TYPE_INT_ARGB)
-        val g = canvas.createGraphics()
+        val pooled = target.painter.withFrameLock {
+            target.imagePool.acquire(internal.width, internal.height)
+        }
+        val output = pooled.image
+        clearImage(output)
+
+        val g = output.createGraphics()
         try {
+            g.composite = AlphaComposite.Src
             g.setRenderingHint(
                 RenderingHints.KEY_INTERPOLATION,
-                RenderingHints.VALUE_INTERPOLATION_BILINEAR,
+                RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR,
             )
             g.setRenderingHint(
                 RenderingHints.KEY_RENDERING,
@@ -258,8 +437,8 @@ class BackgroundRenderer(
             val geometry = FillGeometry.compute(
                 sourceWidth = raw.width,
                 sourceHeight = raw.height,
-                targetWidth = targetWidth,
-                targetHeight = targetHeight,
+                targetWidth = internal.width,
+                targetHeight = internal.height,
                 fillMode = cfg.fillMode,
             )
             g.drawImage(
@@ -274,18 +453,32 @@ class BackgroundRenderer(
             g.dispose()
         }
 
-        var result = canvas
-        if (cfg.blurRadius > 0) {
-            result = BoxBlur.blur(result, cfg.blurRadius)
+        val scale = RenderSizing.internalScale(internal.width, target.host.width)
+        val effectiveBlur = RenderSizing.effectiveBlurRadius(cfg.blurRadius, scale)
+        if (effectiveBlur > 0 || cfg.darken > 0 || cfg.opacity < 100) {
+            workspace.apply(output, output, effectiveBlur, cfg.darken, cfg.opacity)
         }
-        if (cfg.darken > 0 || cfg.opacity < 100) {
-            result = PixelEffects.applyDarkenAndOpacity(result, cfg.darken, cfg.opacity)
+        return PreparedImage(output, pooled)
+    }
+
+    private fun clearImage(image: BufferedImage) {
+        val pixels = argbPixelsOf(image)
+        if (pixels != null) {
+            pixels.fill(0)
+            return
         }
-        return result
+        val g = image.createGraphics()
+        try {
+            g.composite = AlphaComposite.Clear
+            g.fillRect(0, 0, image.width, image.height)
+        } finally {
+            g.dispose()
+        }
     }
 
     private fun onPaintCompleted(frame: RenderedFrame, paintNanos: Long) {
         if (closed) return
+        paintNanosAccumulator.addAndGet(paintNanos.coerceAtLeast(0L))
         var triggerDegrade = false
         synchronized(perfLock) {
             // IntelliJ invokes a background painter after every opaque fill of the frame.
@@ -309,5 +502,6 @@ class BackgroundRenderer(
 
     companion object {
         private val DEFAULT_CONFIG = RendererConfig()
+        private const val CPU_SAMPLE_WINDOW_NANOS = 500_000_000L
     }
 }

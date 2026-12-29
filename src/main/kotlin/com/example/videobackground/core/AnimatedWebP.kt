@@ -233,10 +233,18 @@ internal class AnimatedWebPSource(
     override val frameRate: Double = animation.averageFrameRate
 
     private val canvas = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB)
+    private var outputWidth = width
+    private var outputHeight = height
     private var nextFrameIndex = 0
 
     init {
         fill(0, 0, width, height, animation.backgroundColor)
+    }
+
+    override fun updateMaxSize(maxWidth: Int?, maxHeight: Int?) {
+        val fitted = FillGeometry.fitWithin(width, height, maxWidth, maxHeight)
+        outputWidth = fitted.width
+        outputHeight = fitted.height
     }
 
     override fun grabImage(): BufferedImage? {
@@ -253,7 +261,7 @@ internal class AnimatedWebPSource(
             graphics.dispose()
         }
 
-        val snapshot = copyCanvas()
+        val snapshot = copyCanvasScaled(outputWidth, outputHeight)
         if (frame.disposeToBackground) {
             fill(frame.x, frame.y, frame.width, frame.height, animation.backgroundColor)
         }
@@ -276,6 +284,7 @@ internal class AnimatedWebPSource(
             try {
                 grabber.format = "webp_pipe"
                 grabber.pixelFormat = AV_PIX_FMT_ABGR
+                grabber.setVideoOption("threads", "1")
                 grabber.start()
                 frame = grabber.grabImage() ?: throw IOException("Animated WebP frame produced no image")
                 return Java2DFrameConverter().getBufferedImage(frame)
@@ -300,12 +309,24 @@ internal class AnimatedWebPSource(
         }
     }
 
-    private fun copyCanvas(): BufferedImage {
-        val copy = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB)
+    private fun copyCanvasScaled(targetWidth: Int, targetHeight: Int): BufferedImage {
+        val copy = BufferedImage(targetWidth, targetHeight, BufferedImage.TYPE_INT_ARGB)
+        if (targetWidth == width && targetHeight == height) {
+            canvas.copyData(copy.raster)
+            return copy
+        }
         val graphics = copy.createGraphics()
         try {
             graphics.composite = AlphaComposite.Src
-            graphics.drawImage(canvas, 0, 0, null)
+            graphics.setRenderingHint(
+                java.awt.RenderingHints.KEY_INTERPOLATION,
+                java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR,
+            )
+            graphics.setRenderingHint(
+                java.awt.RenderingHints.KEY_RENDERING,
+                java.awt.RenderingHints.VALUE_RENDER_SPEED,
+            )
+            graphics.drawImage(canvas, 0, 0, targetWidth, targetHeight, null)
         } finally {
             graphics.dispose()
         }

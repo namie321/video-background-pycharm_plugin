@@ -1,11 +1,15 @@
 package com.example.videobackground.core
 
 import com.intellij.openapi.ui.Painter
+import java.awt.Color
 import java.awt.image.BufferedImage
 import javax.swing.JComponent
 import javax.swing.JPanel
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotSame
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -74,5 +78,64 @@ class BackgroundPainterTest {
         assertTrue(repaintComponents.isNotEmpty())
         assertTrue(repaintComponents.all { it == null })
         assertNull(repaintComponents.last())
+    }
+
+    @Test
+    fun `paint upscales a bounded internal frame to the target size`() {
+        val image = BufferedImage(2, 2, BufferedImage.TYPE_INT_ARGB)
+        val imageGraphics = image.createGraphics()
+        try {
+            imageGraphics.color = Color.RED
+            imageGraphics.fillRect(0, 0, 2, 2)
+        } finally {
+            imageGraphics.dispose()
+        }
+        val painter = BackgroundPainter(JPanel()) { _, _ -> }
+        painter.publish(
+            RenderedFrame(
+                image = image,
+                prepareNanos = 1_000_000L,
+                frameIntervalNanos = 41_666_666L,
+                sequence = 1,
+                targetWidth = 8,
+                targetHeight = 6,
+            ),
+        )
+
+        val canvas = BufferedImage(8, 8, BufferedImage.TYPE_INT_ARGB)
+        val g = canvas.createGraphics()
+        try {
+            painter.paint(JPanel(), g)
+        } finally {
+            g.dispose()
+        }
+        assertEquals(0xFFFF0000.toInt(), canvas.getRGB(0, 0))
+        assertEquals(0xFFFF0000.toInt(), canvas.getRGB(7, 5))
+        assertEquals(0, canvas.getRGB(7, 6) ushr 24)
+    }
+
+    @Test
+    fun `image pool never reuses a published or pinned image`() {
+        val pool = TargetImagePool()
+        val first = pool.acquire(4, 4)
+        first.published = true
+        val second = pool.acquire(4, 4)
+        assertNotSame(first, second)
+
+        second.published = true
+        first.published = false
+        first.pin()
+        val third = pool.acquire(4, 4)
+        assertNotSame(first, third)
+        assertNotSame(second, third)
+
+        first.unpin()
+        second.published = false
+        val reused = pool.acquire(4, 4)
+        assertSame(first, reused)
+
+        val resized = pool.acquire(8, 4)
+        assertEquals(8, resized.image.width)
+        assertEquals(4, resized.image.height)
     }
 }

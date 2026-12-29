@@ -209,6 +209,41 @@ class AnimatedWebPTest {
         assertEquals(0xFF0000FF.toInt(), replaced.getRGB(1, 1))
     }
 
+    @Test
+    fun `updateMaxSize scales snapshots down and never upscales them`() {
+        val animation = AnimatedWebPAnimation(
+            width = 4,
+            height = 4,
+            backgroundColor = 0x00000000,
+            frames = listOf(
+                AnimatedWebPFrame(
+                    x = 0,
+                    y = 0,
+                    width = 4,
+                    height = 4,
+                    durationMs = 100,
+                    disposeToBackground = false,
+                    noBlend = true,
+                    standaloneImage = byteArrayOf(0),
+                ),
+            ),
+        )
+        val source = AnimatedWebPSource(animation) { solid(4, 4, 0xFFFF0000.toInt()) }
+
+        source.updateMaxSize(2, 4)
+        val scaled = source.grabImage()!!
+        assertEquals(2, scaled.width)
+        assertEquals(2, scaled.height)
+        assertEquals(0xFFFF0000.toInt(), scaled.getRGB(0, 0))
+        assertEquals(0xFFFF0000.toInt(), scaled.getRGB(1, 1))
+
+        val upscaleRequest = AnimatedWebPSource(animation) { solid(4, 4, 0xFF00FF00.toInt()) }
+        upscaleRequest.updateMaxSize(64, 64)
+        val notUpscaled = upscaleRequest.grabImage()!!
+        assertEquals(4, notUpscaled.width)
+        assertEquals(4, notUpscaled.height)
+    }
+
     private data class TestFrame(
         val x: Int,
         val y: Int,
