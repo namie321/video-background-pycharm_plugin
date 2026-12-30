@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.example"
-version = "1.0.0"
+version = "1.0.1"
 
 repositories {
     mavenCentral()
@@ -69,7 +69,7 @@ intellijPlatform {
     pluginConfiguration {
         id = "io.github.namie321.videobackground"
         name = "Video Background"
-        version = "1.0.0"
+        version = "1.0.1"
 
         ideaVersion {
             sinceBuild = "251"

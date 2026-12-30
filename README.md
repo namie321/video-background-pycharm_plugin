@@ -10,7 +10,7 @@ The plugin uses JavaCV/FFmpeg for decoding and IntelliJ's public global Swing gr
 ## Installation
 
 - **JetBrains Marketplace:** <https://plugins.jetbrains.com/plugin/37858-video-background> — in PyCharm open **Settings → Plugins → Marketplace**, search for **Video Background** and click **Install**.
-- **GitHub Release:** download `video-background-plugin-1.0.0.zip` from <https://github.com/namie321/video-background-pycharm_plugin/releases> and use **Settings → Plugins → ⚙ → Install Plugin from Disk...**.
+- **GitHub Release:** download `video-background-plugin-1.0.1.zip` from <https://github.com/namie321/video-background-pycharm_plugin/releases> and use **Settings → Plugins → ⚙ → Install Plugin from Disk...**.
 
 ## Requirements
 
@@ -109,7 +109,7 @@ Playback resumes automatically as soon as all active pause conditions are cleare
 `buildPlugin` creates:
 
 ```
-build/distributions/video-background-plugin-1.0.0.zip
+build/distributions/video-background-plugin-1.0.1.zip
 ```
 
 The zip is roughly 130 MB because it bundles FFmpeg native libraries for all supported desktop platforms.
@@ -133,7 +133,7 @@ Run a development IDE instance with the plugin installed:
 
 1. Run `buildPlugin`.
 2. In PyCharm open **Settings → Plugins → ⚙ → Install Plugin from Disk...**
-3. Select `build/distributions/video-background-plugin-1.0.0.zip`.
+3. Select `build/distributions/video-background-plugin-1.0.1.zip`.
 4. Restart PyCharm if prompted.
 5. Configure the background under **Settings → Appearance & Behavior → Video Background**.
 

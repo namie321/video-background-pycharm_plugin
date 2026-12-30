@@ -15,6 +15,14 @@
 
     <change-notes><![CDATA[
         <ul>
+            <li>Version 1.0.1:
+                <ul>
+                    <li>Added animated WebP support and preserved transparency for WebP/APNG backgrounds.</li>
+                    <li>Full-resolution opaque frame composition, FPS-only adaptive throttling and lower CPU usage.</li>
+                    <li>Removed internal, deprecated and experimental API usages for JetBrains Marketplace compatibility.</li>
+                    <li>Fixed background rendering alignment and eliminated extra repaint work.</li>
+                </ul>
+            </li>
             <li>Initial release: full-window and editor-only background modes, MP4/WebM/MOV/WebP/APNG/AVIF support,
                 opacity/blur/darken, cover/contain/stretch fill modes, FPS limit, automatic decode-resolution
                 degradation, and pause on focus loss, minimize or Power Save Mode.</li>
