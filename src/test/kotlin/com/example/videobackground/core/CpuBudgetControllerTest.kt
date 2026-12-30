@@ -9,47 +9,37 @@ class CpuBudgetControllerTest {
     private val window = 1_000_000_000L
 
     @Test
-    fun `high cpu lowers quality first and throttles only at minimum quality`() {
+    fun `high cpu throttles frame rate and never changes resolution`() {
         val controller = CpuBudgetController(processors = 4, recoverSamples = 2)
         val highCpu = 720_000_000L // 0.18 of 4 cores for one second
 
         assertTrue(controller.onSample(highCpu, window))
-        assertEquals(CpuBudgetController.QUALITY_SCALES[1], controller.settings.qualityScale)
-        assertEquals(1.0, controller.settings.throttleFactor)
-
-        for (index in 2 until CpuBudgetController.QUALITY_SCALES.size) {
-            assertTrue(controller.onSample(highCpu, window))
-            assertEquals(CpuBudgetController.QUALITY_SCALES[index], controller.settings.qualityScale)
-            assertEquals(1.0, controller.settings.throttleFactor)
-        }
-
-        assertTrue(controller.onSample(highCpu, window))
-        assertEquals(CpuBudgetController.QUALITY_SCALES.last(), controller.settings.qualityScale)
         assertEquals(CpuBudgetController.THROTTLE_FACTORS[1], controller.settings.throttleFactor)
 
-        while (controller.settings.throttleFactor < CpuBudgetController.THROTTLE_FACTORS.last()) {
+        for (index in 2 until CpuBudgetController.THROTTLE_FACTORS.size) {
             assertTrue(controller.onSample(highCpu, window))
+            assertEquals(CpuBudgetController.THROTTLE_FACTORS[index], controller.settings.throttleFactor)
         }
-        assertEquals(CpuBudgetController.THROTTLE_FACTORS.last(), controller.settings.throttleFactor)
+
         assertFalse(controller.onSample(highCpu, window))
+        assertEquals(CpuBudgetController.THROTTLE_FACTORS.last(), controller.settings.throttleFactor)
     }
 
     @Test
-    fun `low cpu recovers slowly after several samples`() {
+    fun `low cpu recovers frame rate slowly after several samples`() {
         val controller = CpuBudgetController(processors = 4, recoverSamples = 3)
         val highCpu = 800_000_000L // 20%
         val lowCpu = 100_000_000L // 2.5%
 
         assertTrue(controller.onSample(highCpu, window))
-        val degradedQuality = controller.settings.qualityScale
-        assertTrue(degradedQuality < 1.0)
+        val degraded = controller.settings.throttleFactor
+        assertTrue(degraded > 1.0)
 
         assertFalse(controller.onSample(lowCpu, window))
         assertFalse(controller.onSample(lowCpu, window))
-        assertEquals(degradedQuality, controller.settings.qualityScale)
+        assertEquals(degraded, controller.settings.throttleFactor)
 
         assertTrue(controller.onSample(lowCpu, window))
-        assertEquals(1.0, controller.settings.qualityScale)
         assertEquals(1.0, controller.settings.throttleFactor)
     }
 
@@ -57,35 +47,27 @@ class CpuBudgetControllerTest {
     fun `cpu percentage is relative to logical processor count`() {
         val singleCore = CpuBudgetController(processors = 1)
         assertFalse(singleCore.onSample(150_000_000L, window)) // 15% on one core
-        assertEquals(1.0, singleCore.settings.qualityScale)
+        assertEquals(1.0, singleCore.settings.throttleFactor)
 
         val fourCores = CpuBudgetController(processors = 4)
         assertFalse(fourCores.onSample(150_000_000L, window)) // 3.75% of four cores
-        assertEquals(1.0, fourCores.settings.qualityScale)
+        assertEquals(1.0, fourCores.settings.throttleFactor)
 
         assertTrue(fourCores.onSample(800_000_000L, window)) // 20% of four cores exceeds budget
         assertEquals(0.20, fourCores.lastCpuFraction, 0.0001)
-        assertTrue(fourCores.settings.qualityScale < 1.0)
+        assertTrue(fourCores.settings.throttleFactor > 1.0)
     }
 
     @Test
-    fun `recovery restores frame rate before visual quality`() {
-        val controller = CpuBudgetController(processors = 4, recoverSamples = 1)
-        val highCpu = 800_000_000L
-        val lowCpu = 100_000_000L
-        repeat(CpuBudgetController.QUALITY_SCALES.size) {
-            controller.onSample(highCpu, window)
-        }
-        assertEquals(CpuBudgetController.QUALITY_SCALES.last(), controller.settings.qualityScale)
+    fun `slow frame degrade raises throttle one step`() {
+        val controller = CpuBudgetController(processors = 4)
+        assertTrue(controller.forceThrottleStep())
         assertEquals(CpuBudgetController.THROTTLE_FACTORS[1], controller.settings.throttleFactor)
-
-        assertTrue(controller.onSample(lowCpu, window))
-        assertEquals(CpuBudgetController.QUALITY_SCALES.last(), controller.settings.qualityScale)
-        assertEquals(CpuBudgetController.THROTTLE_FACTORS[0], controller.settings.throttleFactor)
-
-        assertTrue(controller.onSample(lowCpu, window))
-        assertEquals(CpuBudgetController.QUALITY_SCALES[3], controller.settings.qualityScale)
-        assertEquals(CpuBudgetController.THROTTLE_FACTORS[0], controller.settings.throttleFactor)
+        while (controller.settings.throttleFactor < CpuBudgetController.THROTTLE_FACTORS.last()) {
+            assertTrue(controller.forceThrottleStep())
+        }
+        assertFalse(controller.forceThrottleStep())
+        assertEquals(CpuBudgetController.THROTTLE_FACTORS.last(), controller.settings.throttleFactor)
     }
 
     @Test
@@ -105,7 +87,6 @@ class CpuBudgetControllerTest {
         assertEquals(degraded, controller.settings)
 
         controller.reset()
-        assertEquals(1.0, controller.settings.qualityScale)
         assertEquals(1.0, controller.settings.throttleFactor)
         assertEquals(0.0, controller.lastCpuFraction)
     }

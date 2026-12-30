@@ -2,8 +2,6 @@ package com.example.videobackground.core
 
 import com.example.videobackground.settings.FillMode
 import com.intellij.openapi.diagnostic.Logger
-import java.awt.AlphaComposite
-import java.awt.RenderingHints
 import java.awt.image.BufferedImage
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledFuture
@@ -13,6 +11,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.swing.JComponent
+import javax.swing.UIManager
 import kotlin.math.roundToInt
 
 data class RendererConfig(
@@ -27,8 +26,7 @@ internal data class RenderSignature(
     val config: RendererConfig,
     val width: Int,
     val height: Int,
-    val internalWidth: Int,
-    val internalHeight: Int,
+    val backgroundColor: Int,
 )
 
 internal class TargetImagePool {
@@ -59,11 +57,16 @@ internal class TargetImagePool {
 class RenderTarget internal constructor(
     val host: JComponent,
     val painter: BackgroundPainter,
+    initialBackgroundColor: Int,
 ) {
+    @Volatile
+    internal var backgroundColor: Int = initialBackgroundColor
+
     internal var lastRaw: BufferedImage? = null
     internal var lastSignature: RenderSignature? = null
     internal var sequence: Long = 0L
     internal val imagePool = TargetImagePool()
+
 }
 
 private class PreparedImage(
@@ -73,18 +76,17 @@ private class PreparedImage(
 
 /**
  * Single-threaded renderer. It self-schedules ticks at `1000 / fpsLimit` milliseconds,
- * takes the newest frame from [FrameBuffer], renders fill mode, blur, darkening and
- * opacity at a bounded internal resolution, and publishes the result to each registered
- * [BackgroundPainter], which upscales it to the window size during paint.
+ * takes the newest frame from [FrameBuffer], composes fill mode, scaling, blur, darkening
+ * and opacity at the exact full host resolution, and publishes the result to each
+ * registered [BackgroundPainter], which paints it 1:1 as an opaque image.
  *
  * Only one renderer thread is ever created. All heavy image work happens here,
  * never on the EDT.
  *
- * An adaptive CPU controller measures the CPU time of the plugin's threads plus paint
- * time. If usage exceeds the configured budget (20% of total machine capacity), the
- * internal render resolution is lowered step by step and, as a last resort, the output
- * frame rate is throttled. Quality recovers gradually while CPU usage stays well below
- * the budget.
+ * An adaptive CPU controller measures the CPU time of the plugin's threads (including
+ * native decode threads and paint time). If usage exceeds the configured budget
+ * (20% of total machine capacity), the output and decode frame rate is throttled.
+ * Visual resolution is never reduced.
  */
 class BackgroundRenderer(
     private val buffer: FrameBuffer<BufferedImage>,
@@ -94,6 +96,7 @@ class BackgroundRenderer(
         Thread(runnable, "videobg-renderer").apply { isDaemon = true }
     },
     private val cpuTimeNanos: () -> Long = { -1L },
+    private val sourceIntervalNanos: () -> Long = { 0L },
     private val onThrottleFactorChanged: (Double) -> Unit = {},
 ) {
     private val scheduler = ScheduledThreadPoolExecutor(
@@ -105,7 +108,7 @@ class BackgroundRenderer(
     }
 
     private val limiter = FpsLimiter(DEFAULT_CONFIG.fpsLimit)
-    private val workspace = ImageWorkspace()
+    private val composer = FrameComposerWorkspace()
     private val cpuController = CpuBudgetController()
     private val paintNanosAccumulator = AtomicLong(0L)
 
@@ -138,10 +141,11 @@ class BackgroundRenderer(
     private val transparentImage = BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB)
 
     fun createTarget(host: JComponent): RenderTarget {
-        val painter = BackgroundPainter(host) { frame, paintNanos ->
-            onPaintCompleted(frame, paintNanos)
-        }
-        return RenderTarget(host, painter)
+        val painter = BackgroundPainter(
+            host = host,
+            onPainted = { frame, paintNanos -> onPaintCompleted(frame, paintNanos) },
+        )
+        return RenderTarget(host, painter, backgroundColorOf(host))
     }
 
     fun addTarget(target: RenderTarget) {
@@ -184,7 +188,7 @@ class BackgroundRenderer(
 
     /**
      * Resets slow-frame statistics and allows future degradation requests.
-     * Adaptive CPU quality is reset on the renderer thread before the next sample.
+     * Adaptive CPU settings are reset on the renderer thread before the next sample.
      */
     fun resetPerformance() {
         synchronized(perfLock) {
@@ -194,6 +198,25 @@ class BackgroundRenderer(
         degradePending.set(false)
         adaptiveResetPending = true
         paintNanosAccumulator.set(0L)
+    }
+
+    /**
+     * Raises the frame-rate throttle by one step when sustained slow frames are detected.
+     * Resolution stays unchanged.
+     */
+    fun forceFrameRateDegrade() {
+        submit {
+            degradePending.set(false)
+            synchronized(perfLock) { slowDetector.reset() }
+            if (cpuController.forceThrottleStep()) {
+                val current = cpuController.settings
+                logger.info(
+                    "Video background sustained slow frames: lowering frame rate, " +
+                        "throttle=${current.throttleFactor}",
+                )
+                notifyAdaptiveSettings(current)
+            }
+        }
     }
 
     fun shutdown() {
@@ -297,43 +320,40 @@ class BackgroundRenderer(
                 if (raw != null) {
                     val cfg = config
                     val adaptive = cpuController.settings
-                    val intervalNanos = effectiveIntervalNanos(adaptive)
+                    val frameIntervalNanos = frameBudgetNanos(adaptive)
                     for (target in targets) {
                         if (!target.host.isDisplayable) continue
                         val width = target.host.width
                         val height = target.host.height
                         if (width <= 0 || height <= 0) continue
 
-                        val internal = RenderSizing.internalSize(
-                            targetWidth = width,
-                            targetHeight = height,
-                            qualityScale = adaptive.qualityScale,
-                        )
+                        val size = RenderSizing.outputSize(width, height)
+                        val backgroundColor = target.backgroundColor and 0xFFFFFF
                         val signature = RenderSignature(
                             config = cfg,
-                            width = width,
-                            height = height,
-                            internalWidth = internal.width,
-                            internalHeight = internal.height,
+                            width = size.width,
+                            height = size.height,
+                            backgroundColor = backgroundColor,
                         )
                         val rawChanged = raw !== target.lastRaw
                         if (!rawChanged && signature == target.lastSignature) continue
 
                         val start = System.nanoTime()
-                        val prepared = renderFrame(raw, internal, cfg, target)
+                        val prepared = renderFrame(raw, size, cfg, backgroundColor, target)
                         val prepareNanos = System.nanoTime() - start
                         selfWorkNanos += prepareNanos
 
                         target.lastRaw = raw
                         target.lastSignature = signature
                         target.sequence++
+                        val transparent = prepared.image === transparentImage
                         val frame = RenderedFrame(
                             image = prepared.image,
                             prepareNanos = prepareNanos,
-                            frameIntervalNanos = intervalNanos,
+                            frameIntervalNanos = frameIntervalNanos,
                             sequence = target.sequence,
-                            targetWidth = if (prepared.image === transparentImage) 1 else width,
-                            targetHeight = if (prepared.image === transparentImage) 1 else height,
+                            targetWidth = if (transparent) 1 else size.width,
+                            targetHeight = if (transparent) 1 else size.height,
                         )
                         frame.pooled = prepared.pooled
                         target.painter.publish(frame)
@@ -358,6 +378,21 @@ class BackgroundRenderer(
     private fun effectiveIntervalNanos(adaptive: AdaptiveRenderSettings): Long {
         val base = limiter.intervalNanos.toDouble()
         return (base * adaptive.throttleFactor.coerceAtLeast(1.0))
+            .toLong()
+            .coerceAtLeast(1_000_000L)
+    }
+
+    /**
+     * Minimum time a frame is expected to take before it counts as slow: the longer of
+     * the configured tick interval and the source frame interval, both scaled by the
+     * current throttle. This prevents a high fps limit from treating an ordinary 30 fps
+     * source frame as perpetually late.
+     */
+    private fun frameBudgetNanos(adaptive: AdaptiveRenderSettings): Long {
+        val throttle = adaptive.throttleFactor.coerceAtLeast(1.0)
+        val tickBase = limiter.intervalNanos.toDouble()
+        val sourceBase = sourceIntervalNanos().coerceAtLeast(0L).toDouble()
+        return (maxOf(tickBase, sourceBase) * throttle)
             .toLong()
             .coerceAtLeast(1_000_000L)
     }
@@ -397,9 +432,8 @@ class BackgroundRenderer(
             val current = cpuController.settings
             val percent = (cpuController.lastCpuFraction * 1000.0).roundToInt() / 10.0
             logger.info(
-                "Video background adaptive render settings: quality=${current.qualityScale}, " +
-                    "throttle=${current.throttleFactor}, measured CPU=$percent% " +
-                    "(previous quality=${previous.qualityScale}, throttle=${previous.throttleFactor})",
+                "Video background adaptive render settings: throttle=${current.throttleFactor}, " +
+                    "measured CPU=$percent% (previous throttle=${previous.throttleFactor})",
             )
             notifyAdaptiveSettings(current)
         }
@@ -407,73 +441,26 @@ class BackgroundRenderer(
 
     private fun renderFrame(
         raw: BufferedImage,
-        internal: PixelSize,
+        size: PixelSize,
         cfg: RendererConfig,
+        backgroundColor: Int,
         target: RenderTarget,
     ): PreparedImage {
         if (cfg.opacity <= 0) return PreparedImage(transparentImage, null)
 
         val pooled = target.painter.withFrameLock {
-            target.imagePool.acquire(internal.width, internal.height)
+            target.imagePool.acquire(size.width, size.height)
         }
-        val output = pooled.image
-        clearImage(output)
-
-        val g = output.createGraphics()
-        try {
-            g.composite = AlphaComposite.Src
-            g.setRenderingHint(
-                RenderingHints.KEY_INTERPOLATION,
-                RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR,
-            )
-            g.setRenderingHint(
-                RenderingHints.KEY_RENDERING,
-                RenderingHints.VALUE_RENDER_SPEED,
-            )
-            g.setRenderingHint(
-                RenderingHints.KEY_ALPHA_INTERPOLATION,
-                RenderingHints.VALUE_ALPHA_INTERPOLATION_SPEED,
-            )
-            val geometry = FillGeometry.compute(
-                sourceWidth = raw.width,
-                sourceHeight = raw.height,
-                targetWidth = internal.width,
-                targetHeight = internal.height,
-                fillMode = cfg.fillMode,
-            )
-            g.drawImage(
-                raw,
-                geometry.offsetX.roundToInt(),
-                geometry.offsetY.roundToInt(),
-                geometry.drawWidth.roundToInt().coerceAtLeast(1),
-                geometry.drawHeight.roundToInt().coerceAtLeast(1),
-                null,
-            )
-        } finally {
-            g.dispose()
-        }
-
-        val scale = RenderSizing.internalScale(internal.width, target.host.width)
-        val effectiveBlur = RenderSizing.effectiveBlurRadius(cfg.blurRadius, scale)
-        if (effectiveBlur > 0 || cfg.darken > 0 || cfg.opacity < 100) {
-            workspace.apply(output, output, effectiveBlur, cfg.darken, cfg.opacity)
-        }
-        return PreparedImage(output, pooled)
-    }
-
-    private fun clearImage(image: BufferedImage) {
-        val pixels = argbPixelsOf(image)
-        if (pixels != null) {
-            pixels.fill(0)
-            return
-        }
-        val g = image.createGraphics()
-        try {
-            g.composite = AlphaComposite.Clear
-            g.fillRect(0, 0, image.width, image.height)
-        } finally {
-            g.dispose()
-        }
+        composer.compose(
+            source = raw,
+            destination = pooled.image,
+            fillMode = cfg.fillMode,
+            darkenPercent = cfg.darken,
+            opacityPercent = cfg.opacity,
+            backgroundColor = backgroundColor,
+            blurRadius = cfg.blurRadius,
+        )
+        return PreparedImage(pooled.image, pooled)
     }
 
     private fun onPaintCompleted(frame: RenderedFrame, paintNanos: Long) {
@@ -503,5 +490,18 @@ class BackgroundRenderer(
     companion object {
         private val DEFAULT_CONFIG = RendererConfig()
         private const val CPU_SAMPLE_WINDOW_NANOS = 500_000_000L
+
+        private fun backgroundColorOf(host: JComponent): Int {
+            val hostBackground = runCatching { host.background }.getOrNull()
+            if (hostBackground != null && hostBackground.alpha == 255) {
+                return hostBackground.rgb and 0xFFFFFF
+            }
+            val panelBackground = UIManager.getColor("Panel.background")
+                ?: UIManager.getColor("control")
+            if (panelBackground != null && panelBackground.alpha == 255) {
+                return panelBackground.rgb and 0xFFFFFF
+            }
+            return 0x2B2D30
+        }
     }
 }

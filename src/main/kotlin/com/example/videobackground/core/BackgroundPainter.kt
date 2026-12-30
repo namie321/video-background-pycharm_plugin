@@ -10,12 +10,12 @@ import java.util.concurrent.atomic.AtomicReference
 import javax.swing.JComponent
 
 /**
- * A reusable ARGB output image shared between the renderer thread and the EDT.
+ * A reusable opaque RGB output image shared between the renderer thread and the EDT.
  * [pins] counts in-progress EDT paints; [published] marks the image currently exposed
  * through a [BackgroundPainter], which must never be overwritten until it is replaced.
  */
 internal class PooledImage(val width: Int, val height: Int) {
-    val image: BufferedImage = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB)
+    val image: BufferedImage = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
     private val pins = AtomicInteger(0)
 
     @Volatile
@@ -33,9 +33,9 @@ internal class PooledImage(val width: Int, val height: Int) {
 }
 
 /**
- * A fully prepared frame: already scaled to the bounded internal render resolution,
- * blurred, darkened and with opacity applied. Painting it on the EDT is a single
- * `drawImage` call that upscales to the host window.
+ * A fully prepared frame: composed at the exact host size with scaling, darkening, opacity
+ * and the host background color fused into an opaque RGB image. Painting it on the EDT is
+ * a single opaque 1:1 `drawImage` call.
  */
 data class RenderedFrame(
     val image: BufferedImage,
@@ -64,11 +64,13 @@ data class RenderedFrame(
  * Lightweight IntelliJ [AbstractPainter] installed via
  * `IdeBackgroundUtil.createTemporaryBackgroundTransform`.
  *
- * The EDT only copies the latest prepared image; all heavy work happens on the
+ * The EDT only draws the latest prepared opaque image; all heavy work happens on the
  * renderer/decoder threads.
  *
  * IntelliJ invokes background painters after every opaque `fillRect` while the
- * corresponding transform is active. [needsRepaint] must therefore stay `true`
+ * corresponding transform is active, and `g.color` there is just the color of the
+ * most recent fill (which varies per component), so it must never be used to infer
+ * the host background. [needsRepaint] must stay `true`
  * whenever a frame is available (like IntelliJ's own wallpaper painter which
  * always returns `true`); otherwise the painter would run only for the first
  * fill and later opaque fills in the same paint pass would cover the image.
@@ -125,19 +127,23 @@ class BackgroundPainter(
         try {
             val copy = g.create() as Graphics2D
             try {
-                copy.setRenderingHint(
-                    RenderingHints.KEY_INTERPOLATION,
-                    RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR,
-                )
-                copy.setRenderingHint(
-                    RenderingHints.KEY_RENDERING,
-                    RenderingHints.VALUE_RENDER_SPEED,
-                )
-                copy.setRenderingHint(
-                    RenderingHints.KEY_ALPHA_INTERPOLATION,
-                    RenderingHints.VALUE_ALPHA_INTERPOLATION_SPEED,
-                )
-                copy.drawImage(frame.image, 0, 0, frame.targetWidth, frame.targetHeight, null)
+                if (frame.image.width == frame.targetWidth && frame.image.height == frame.targetHeight) {
+                    copy.drawImage(frame.image, 0, 0, null)
+                } else {
+                    copy.setRenderingHint(
+                        RenderingHints.KEY_INTERPOLATION,
+                        RenderingHints.VALUE_INTERPOLATION_BILINEAR,
+                    )
+                    copy.setRenderingHint(
+                        RenderingHints.KEY_RENDERING,
+                        RenderingHints.VALUE_RENDER_SPEED,
+                    )
+                    copy.setRenderingHint(
+                        RenderingHints.KEY_ALPHA_INTERPOLATION,
+                        RenderingHints.VALUE_ALPHA_INTERPOLATION_SPEED,
+                    )
+                    copy.drawImage(frame.image, 0, 0, frame.targetWidth, frame.targetHeight, null)
+                }
             } finally {
                 copy.dispose()
             }

@@ -7,6 +7,9 @@ import org.bytedeco.javacv.Java2DFrameConverter
 import java.awt.AlphaComposite
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
+import java.awt.image.ComponentSampleModel
+import java.awt.image.DataBufferByte
+import java.awt.image.DataBufferInt
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -72,22 +75,121 @@ private class FFmpegFrameSource(
 
     /**
      * [Java2DFrameConverter] reuses its internal image, so decoded frames must be copied
-     * before they are handed to another thread.
+     * before they are handed to another thread. Opaque frames are normalized to
+     * `TYPE_INT_RGB` and frames with alpha to `TYPE_INT_ARGB` so the renderer can read
+     * their pixels directly without another conversion.
      */
     private fun snapshot(image: BufferedImage): BufferedImage {
-        if (image.type != BufferedImage.TYPE_CUSTOM) {
-            val copy = BufferedImage(image.width, image.height, image.type)
-            image.copyData(copy.raster)
+        val width = image.width
+        val height = image.height
+        return when (image.type) {
+            BufferedImage.TYPE_INT_RGB -> copyIntImage(image, width, height, BufferedImage.TYPE_INT_RGB)
+            BufferedImage.TYPE_INT_ARGB -> copyIntImage(image, width, height, BufferedImage.TYPE_INT_ARGB)
+            BufferedImage.TYPE_3BYTE_BGR -> convertByteImage(
+                image = image,
+                width = width,
+                height = height,
+                destinationType = BufferedImage.TYPE_INT_RGB,
+                expectedPixelStride = 3,
+                hasAlpha = false,
+            )
+            BufferedImage.TYPE_4BYTE_ABGR -> convertByteImage(
+                image = image,
+                width = width,
+                height = height,
+                destinationType = BufferedImage.TYPE_INT_ARGB,
+                expectedPixelStride = 4,
+                hasAlpha = true,
+            )
+            else -> convertViaRgb(
+                image = image,
+                width = width,
+                height = height,
+                destinationType = if (image.colorModel.hasAlpha()) {
+                    BufferedImage.TYPE_INT_ARGB
+                } else {
+                    BufferedImage.TYPE_INT_RGB
+                },
+            )
+        }
+    }
+
+    private fun copyIntImage(
+        image: BufferedImage,
+        width: Int,
+        height: Int,
+        destinationType: Int,
+    ): BufferedImage {
+        val copy = BufferedImage(width, height, destinationType)
+        val source = image.raster.dataBuffer as? DataBufferInt
+        val destination = copy.raster.dataBuffer as DataBufferInt
+        val count = width * height
+        if (source != null && source.offset == 0 && destination.offset == 0 && source.data.size >= count) {
+            System.arraycopy(source.data, 0, destination.data, 0, count)
             return copy
         }
-        val copy = BufferedImage(image.width, image.height, BufferedImage.TYPE_INT_ARGB)
-        val g = copy.createGraphics()
-        try {
-            g.composite = AlphaComposite.Src
-            g.drawImage(image, 0, 0, null)
-        } finally {
-            g.dispose()
+        return convertViaRgb(image, width, height, destinationType)
+    }
+
+    private fun convertByteImage(
+        image: BufferedImage,
+        width: Int,
+        height: Int,
+        destinationType: Int,
+        expectedPixelStride: Int,
+        hasAlpha: Boolean,
+    ): BufferedImage {
+        val raster = image.raster
+        val buffer = raster.dataBuffer as? DataBufferByte
+        val sampleModel = raster.sampleModel as? ComponentSampleModel
+        if (buffer == null || sampleModel == null ||
+            sampleModel.pixelStride != expectedPixelStride ||
+            sampleModel.scanlineStride < width * expectedPixelStride
+        ) {
+            return convertViaRgb(image, width, height, destinationType)
         }
+        val copy = BufferedImage(width, height, destinationType)
+        val destination = (copy.raster.dataBuffer as DataBufferInt).data
+        val source = buffer.data
+        val base = buffer.offset
+        val stride = sampleModel.scanlineStride
+        val pixelStride = sampleModel.pixelStride
+        for (y in 0 until height) {
+            var si = base + y * stride
+            var di = y * width
+            val end = di + width
+            if (hasAlpha) {
+                while (di < end) {
+                    val a = source[si].toInt() and 0xFF
+                    val b = source[si + 1].toInt() and 0xFF
+                    val g = source[si + 2].toInt() and 0xFF
+                    val r = source[si + 3].toInt() and 0xFF
+                    destination[di++] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                    si += pixelStride
+                }
+            } else {
+                while (di < end) {
+                    val b = source[si].toInt() and 0xFF
+                    val g = source[si + 1].toInt() and 0xFF
+                    val r = source[si + 2].toInt() and 0xFF
+                    destination[di++] = (r shl 16) or (g shl 8) or b
+                    si += pixelStride
+                }
+            }
+        }
+        return copy
+    }
+
+    private fun convertViaRgb(
+        image: BufferedImage,
+        width: Int,
+        height: Int,
+        destinationType: Int,
+    ): BufferedImage {
+        val copy = BufferedImage(width, height, destinationType)
+        val pixels = IntArray(width * height)
+        image.getRGB(0, 0, width, height, pixels, 0, width)
+        copy.setRGB(0, 0, width, height, pixels, 0, width)
         return copy
     }
 }
@@ -122,9 +224,27 @@ class VideoDecoder(
     @Volatile
     private var throttleFactor: Double = 1.0
 
+    @Volatile
+    private var estimatedDecodeCpuNanos: Long = 0L
+
+    @Volatile
+    private var sourceFrameIntervalNanos: Long = DEFAULT_FRAME_INTERVAL_NANOS
+
     private val executor = Executors.newSingleThreadExecutor { runnable ->
         threadFactory(runnable)
     }
+
+    /**
+     * Estimated CPU time spent decoding so far, including FFmpeg's native decode threads.
+     * The CPU budget uses this instead of the decoder Java thread's own CPU time.
+     */
+    fun estimatedCpuNanos(): Long = estimatedDecodeCpuNanos
+
+    /**
+     * Frame interval of the currently opened source, used to judge whether a rendered
+     * frame is actually late relative to the source and configured FPS limit.
+     */
+    fun currentFrameIntervalNanos(): Long = sourceFrameIntervalNanos
 
     init {
         executor.execute { decodeLoop() }
@@ -142,18 +262,6 @@ class VideoDecoder(
             if (closed) return
             config = DecoderConfig(videoPath, maxWidth, maxHeight)
             epoch++
-            lock.notifyAll()
-        }
-    }
-
-    /**
-     * Changes only the decoding resolution cap without restarting the file.
-     */
-    fun updateResolution(maxWidth: Int?, maxHeight: Int?) {
-        synchronized(lock) {
-            val current = config ?: return
-            if (current.maxWidth == maxWidth && current.maxHeight == maxHeight) return
-            config = current.copy(maxWidth = maxWidth, maxHeight = maxHeight)
             lock.notifyAll()
         }
     }
@@ -243,6 +351,9 @@ class VideoDecoder(
                         frameRate = opened.frameRate
                             .takeIf { it.isFinite() && it in 1.0..MAX_SOURCE_FPS }
                             ?: DEFAULT_FRAME_RATE
+                        sourceFrameIntervalNanos = (NANOS_PER_SECOND / frameRate)
+                            .toLong()
+                            .coerceAtLeast(1_000_000L)
                         paceDeadlineNanos = 0L
                         appliedMaxWidth = cfg.maxWidth
                         appliedMaxHeight = cfg.maxHeight
@@ -346,6 +457,20 @@ class VideoDecoder(
                 }
 
                 val afterWorkNanos = System.nanoTime()
+                val frameWorkNanos = (afterWorkNanos - frameStartNanos).coerceAtLeast(0L)
+                // FFmpeg's native worker threads can decode ahead while this thread waits
+                // for the next paced frame, so the grab call duration alone underestimates
+                // their CPU use. Use the larger of the measured multi-threaded work and a
+                // conservative per-source-pixel estimate calibrated on 1080p H.264.
+                val frameCpuNanos = if (activeSource is FFmpegFrameSource) {
+                    val pixelEstimate = activeSource.width.toLong() *
+                        activeSource.height.toLong() *
+                        DECODE_NANOS_PER_PIXEL
+                    maxOf(frameWorkNanos * FFMPEG_DECODE_THREADS, pixelEstimate)
+                } else {
+                    frameWorkNanos
+                }
+                estimatedDecodeCpuNanos += frameCpuNanos
                 val baseIntervalNanos = (NANOS_PER_SECOND / frameRate.coerceIn(1.0, MAX_SOURCE_FPS))
                     .toLong()
                     .coerceAtLeast(1_000_000L)
@@ -403,9 +528,10 @@ class VideoDecoder(
     private fun newGrabber(path: String, format: String? = null): FFmpegFrameGrabber {
         val grabber = FFmpegFrameGrabber(path)
         if (format != null) grabber.format = format
-        // Single-threaded FFmpeg decoding keeps all plugin CPU on the audited decoder
-        // thread and prevents hidden native worker threads from exceeding the CPU budget.
-        grabber.setVideoOption("threads", "1")
+        // Allow a small bounded number of native FFmpeg decode threads so high-bitrate
+        // 1080p+ sources keep up with their frame rate. The decoder reports an estimate of
+        // their CPU time to the adaptive budget via estimatedCpuNanos().
+        grabber.setVideoOption("threads", FFMPEG_DECODE_THREADS.toString())
         if (preservesAlpha(path)) {
             // Image formats may contain transparency; ABGR matches Java2DFrameConverter's
             // 4-byte layout and keeps the alpha channel intact.
@@ -517,7 +643,10 @@ class VideoDecoder(
     companion object {
         private val ALPHA_IMAGE_EXTENSIONS = setOf("webp", "apng", "avif", "png")
         private const val NANOS_PER_SECOND = 1_000_000_000.0
+        private const val FFMPEG_DECODE_THREADS = 2
+        private const val DECODE_NANOS_PER_PIXEL = 14L
         private const val DEFAULT_FRAME_RATE = 24.0
+        private const val DEFAULT_FRAME_INTERVAL_NANOS = 1_000_000_000L / 24L
         private const val MAX_SOURCE_FPS = 240.0
         private const val NO_FRAMES_RETRY_DELAY_MS = 1_000L
         private const val STILL_IMAGE_RELOAD_DELAY_MS = 750L

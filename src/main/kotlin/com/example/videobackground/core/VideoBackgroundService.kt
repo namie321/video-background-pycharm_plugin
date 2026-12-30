@@ -65,6 +65,9 @@ class VideoBackgroundService : Disposable {
         var total = 0L
         var found = false
         for (thread in workerThreads) {
+            // The decoder's Java thread CPU is included in its own estimate, which also
+            // accounts for FFmpeg's native decode threads.
+            if (thread.name == DECODER_THREAD_NAME) continue
             val id = thread.threadId()
             if (id <= 0) continue
             val time = try {
@@ -77,6 +80,8 @@ class VideoBackgroundService : Disposable {
                 found = true
             }
         }
+        total += decoder.estimatedCpuNanos()
+        found = true
         return if (found) total else -1L
     }
 
@@ -90,7 +95,7 @@ class VideoBackgroundService : Disposable {
         onSourceOpened = { path, width, height ->
             postState { handleSourceOpened(path, width, height) }
         },
-        threadFactory = { runnable -> newWorkerThread("videobg-decoder", runnable) },
+        threadFactory = { runnable -> newWorkerThread(DECODER_THREAD_NAME, runnable) },
     )
     private val renderer = BackgroundRenderer(
         buffer = frameBuffer,
@@ -98,6 +103,7 @@ class VideoBackgroundService : Disposable {
         logger = logger,
         threadFactory = { runnable -> newWorkerThread("videobg-renderer", runnable) },
         cpuTimeNanos = { workerCpuTimeNanos() },
+        sourceIntervalNanos = { decoder.currentFrameIntervalNanos() },
         onThrottleFactorChanged = { throttleFactor ->
             postState { decoder.setThrottleFactor(throttleFactor) }
         },
@@ -116,7 +122,6 @@ class VideoBackgroundService : Disposable {
     @Volatile
     private var currentSettings = SettingsState()
     private var active = false
-    private var degradeResolution: DecodeResolution? = null
     private var lastSourceDimensions: SourceDimensions? = null
     private var pauseInputs = PauseInputs()
     private lateinit var pauseController: PauseController
@@ -218,7 +223,6 @@ class VideoBackgroundService : Disposable {
         val wasActive = active
         val activeChanged = normalized.enabled != previous.enabled
         val pathChanged = normalized.videoPath != previous.videoPath
-        val resolutionChanged = normalized.decodeResolution != previous.decodeResolution
         val displayModeChanged = normalized.displayMode != previous.displayMode
 
         currentSettings = normalized
@@ -226,9 +230,6 @@ class VideoBackgroundService : Disposable {
 
         if (!active || pathChanged) {
             lastSourceDimensions = null
-        }
-        if (!active || pathChanged || resolutionChanged || activeChanged || displayModeChanged) {
-            degradeResolution = null
         }
 
         renderer.resetPerformance()
@@ -251,7 +252,7 @@ class VideoBackgroundService : Disposable {
         )
 
         if (active) {
-            val effective = effectiveResolution()
+            val effective = normalized.decodeResolution
             if (!wasActive || pathChanged) {
                 decoder.stop()
                 frameBuffer.clear()
@@ -278,25 +279,14 @@ class VideoBackgroundService : Disposable {
         limitOriginalResolutionIfNeeded()
     }
 
-    private fun effectiveResolution(): DecodeResolution {
-        val configured = currentSettings.decodeResolution
-        val degraded = degradeResolution
-        return if (degraded != null && degraded.ordinal < configured.ordinal) degraded else configured
-    }
-
     private fun handleDegradeRequest() {
-        if (disposed || !active) {
+        if (disposed) return
+        if (!active) {
             renderer.resetPerformance()
             return
         }
-        val current = effectiveResolution()
-        val next = current.lower()
-        if (next != null) {
-            degradeResolution = next
-            decoder.updateResolution(next.maxWidth, next.maxHeight)
-            logger.info("Video background is running slowly: decode resolution lowered to ${next.id}")
-        }
-        renderer.resetPerformance()
+        logger.info("Video background is running slowly: lowering frame rate (resolution is preserved)")
+        renderer.forceFrameRateDegrade()
     }
 
     private fun handleSourceOpened(path: String, width: Int, height: Int) {
@@ -534,6 +524,7 @@ class VideoBackgroundService : Disposable {
     )
 
     companion object {
+        private const val DECODER_THREAD_NAME = "videobg-decoder"
         private const val EDITOR_RETRY_DELAY_MS = 250
         private const val MAX_EDITOR_RETRIES = 40
 

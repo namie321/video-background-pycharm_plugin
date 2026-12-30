@@ -82,16 +82,17 @@ Playback resumes automatically as soon as all active pause conditions are cleare
 
 ### Performance behavior
 
-- All decoding and image processing runs off the EDT; the EDT only executes a single prepared `drawImage` per repaint.
-- Three daemon threads are used in total: `videobg-state` (pause/state/settings), `videobg-decoder` (single-threaded FFmpeg decode) and `videobg-renderer` (scaling, blur, darken, opacity).
+- All decoding and image processing runs off the EDT; the EDT only executes a single opaque 1:1 `drawImage` per repaint.
+- Three daemon plugin threads are used in total: `videobg-state` (pause/state/settings), `videobg-decoder` (FFmpeg decode with up to two native decode threads) and `videobg-renderer` (scaling, blur, darken, opacity).
 - The frame buffer holds at most 4 frames and never blocks: when full, the oldest frame is overwritten.
 - Output FPS is limited by `fpsLimit`; missed frame slots are skipped instead of catching up in a burst.
-- Scaling, blur, darkening and opacity are fused into one pass at a bounded internal resolution (about 960×540 pixels, with the blur radius scaled to match), and prepared frames are pooled and reused. The EDT only upscales this lightweight frame to the window size.
+- The achievable frame rate is bounded by the source video's own frame rate: a 30 fps source renders at most 30 unique frames per second.
+- Frames are composed at the exact host window resolution with a fused two-pass bilinear resample and preblended darken, opacity and host background color into an opaque `TYPE_INT_RGB` image. Prepared frames are pooled and reused; nothing is downscaled or upscaled on the EDT, so video detail is preserved in large windows.
 - Decoding uses FFmpeg's native scaler to the selected `decodeResolution`.
-- An adaptive CPU budget measures the plugin's own worker and EDT CPU time and keeps it below 20% of total machine CPU capacity: it first lowers internal render quality, then throttles output and decode frame rate, and recovers gradually once usage drops.
-- If 10 consecutive frames take longer than `2 × frame interval` (preparation + EDT paint), the effective decode resolution is automatically lowered by one step.
+- An adaptive CPU budget measures the plugin's own worker, native decode and EDT CPU time and keeps it below 20% of total machine CPU capacity where possible: it throttles output and decode frame rate step by step and recovers gradually once usage drops. Render resolution is never reduced.
+- If 10 consecutive frames take longer than `2 × frame interval` (preparation + EDT paint), the frame rate is lowered by one step; resolution is preserved.
 
-> **CPU load warning:** decoding, scaling, blur and darkening all run on the CPU. The adaptive CPU budget keeps the plugin's own load within 20% of total machine CPU capacity by lowering render quality and, if needed, frame rate, but high-resolution videos, large blur radii and large IDE windows can still use a noticeable share of weaker CPUs. Start with a modest `fpsLimit` (24 or lower), a `decodeResolution` of `1280x720` or lower and a small `blurRadius`, and keep `pauseOnFocusLoss`, `pauseOnMinimize` and `pauseOnPowerSave` enabled. If the IDE becomes sluggish, reduce these settings or disable the background.
+> **CPU load warning:** decoding, scaling, blur and darkening all run on the CPU. The adaptive CPU budget throttles the frame rate to keep the plugin's own load within 20% of total machine CPU capacity where possible, but high-resolution videos, large blur radii and large IDE windows can still use a noticeable share of weaker CPUs. The rendered frame rate cannot exceed the source video's own frame rate (a 30 fps video stays at 30 fps), so use a higher-frame-rate source if you want more than 30 fps. Start with a modest `fpsLimit` (24 or lower), a `decodeResolution` of `1280x720` or lower and a small `blurRadius`, and keep `pauseOnFocusLoss`, `pauseOnMinimize` and `pauseOnPowerSave` enabled. If the IDE becomes sluggish, reduce these settings or disable the background.
 
 ## Build, test and run
 

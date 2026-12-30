@@ -15,7 +15,7 @@ import org.junit.jupiter.api.Test
 
 class BackgroundPainterTest {
     private fun frame(sequence: Long): RenderedFrame = RenderedFrame(
-        image = BufferedImage(4, 4, BufferedImage.TYPE_INT_ARGB),
+        image = BufferedImage(4, 4, BufferedImage.TYPE_INT_RGB),
         prepareNanos = 1_000_000L,
         frameIntervalNanos = 41_666_666L,
         sequence = sequence,
@@ -81,8 +81,8 @@ class BackgroundPainterTest {
     }
 
     @Test
-    fun `paint upscales a bounded internal frame to the target size`() {
-        val image = BufferedImage(2, 2, BufferedImage.TYPE_INT_ARGB)
+    fun `paint scales a frame only when its dimensions differ from the target`() {
+        val image = BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB)
         val imageGraphics = image.createGraphics()
         try {
             imageGraphics.color = Color.RED
@@ -112,6 +112,45 @@ class BackgroundPainterTest {
         assertEquals(0xFFFF0000.toInt(), canvas.getRGB(0, 0))
         assertEquals(0xFFFF0000.toInt(), canvas.getRGB(7, 5))
         assertEquals(0, canvas.getRGB(7, 6) ushr 24)
+    }
+
+    @Test
+    fun `opaque prepared frame is painted one to one over the host background`() {
+        val image = BufferedImage(4, 4, BufferedImage.TYPE_INT_RGB)
+        val imageGraphics = image.createGraphics()
+        try {
+            imageGraphics.color = Color(0x11, 0x22, 0x33)
+            imageGraphics.fillRect(0, 0, 4, 4)
+        } finally {
+            imageGraphics.dispose()
+        }
+        val painter = BackgroundPainter(JPanel()) { _, _ -> }
+        painter.publish(
+            RenderedFrame(
+                image = image,
+                prepareNanos = 1_000_000L,
+                frameIntervalNanos = 41_666_666L,
+                sequence = 1,
+            ),
+        )
+
+        val canvas = BufferedImage(4, 4, BufferedImage.TYPE_INT_ARGB)
+        val g = canvas.createGraphics()
+        try {
+            g.color = Color.BLUE
+            g.fillRect(0, 0, 4, 4)
+            painter.paint(JPanel(), g)
+        } finally {
+            g.dispose()
+        }
+        assertEquals(0xFF112233.toInt(), canvas.getRGB(0, 0))
+        assertEquals(0xFF112233.toInt(), canvas.getRGB(3, 3))
+    }
+
+    @Test
+    fun `pooled frames are opaque rgb images`() {
+        val pooled = PooledImage(4, 4)
+        assertEquals(BufferedImage.TYPE_INT_RGB, pooled.image.type)
     }
 
     @Test
