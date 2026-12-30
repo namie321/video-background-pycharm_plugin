@@ -36,6 +36,10 @@ import javax.swing.SwingUtilities
  */
 internal object BackgroundTransform {
     fun install(host: JComponent, painter: BackgroundPainter, disposable: Disposable) {
+        // Ensure the platform's own global transform is registered before ours so that
+        // we wrap last and can replace its MyGraphics wrapper the same way the platform's
+        // temporary background transform does.
+        IdeBackgroundUtil.NO_BACKGROUND
         val transform = Transform(host, painter)
         val repaintListener = object : Painter.Listener {
             override fun onNeedsRepaint(painter: Painter, component: JComponent?) {
@@ -61,19 +65,34 @@ internal object BackgroundTransform {
     ) {
         fun apply(component: JComponent, graphics: Graphics2D): Graphics2D {
             if (!SwingUtilities.isDescendingFrom(component, host)) {
-                return unwrap(graphics)
+                return graphics
             }
             if (ClientProperty.get(component, IdeBackgroundUtil.NO_BACKGROUND) == true) {
                 return unwrap(graphics)
             }
-            val existing = graphics as? BackgroundGraphics
-            val base = existing?.delegate ?: graphics
+            val base = unwrap(graphics)
             val offsets = computeOffsets(graphics, component)
             return BackgroundGraphics(base, painter, host, offsets)
         }
 
-        private fun unwrap(graphics: Graphics2D): Graphics2D =
-            (graphics as? BackgroundGraphics)?.delegate ?: graphics
+        /**
+         * Mirrors `IdeBackgroundUtil.MyGraphics`: strip our wrapper and the platform's
+         * built-in background wrapper so only one painter wrapper stays active.
+         */
+        private fun unwrap(graphics: Graphics2D): Graphics2D {
+            var current: Graphics2D = graphics
+            while (true) {
+                val next = when {
+                    current is BackgroundGraphics -> current.delegate
+                    current is Graphics2DDelegate && isPlatformMyGraphics(current) -> current.delegate
+                    else -> return current
+                }
+                current = next
+            }
+        }
+
+        private fun isPlatformMyGraphics(graphics: Graphics2DDelegate): Boolean =
+            graphics.javaClass.name == "com.intellij.openapi.wm.impl.IdeBackgroundUtil\$MyGraphics"
 
         private fun computeOffsets(graphics: Graphics2D, component: JComponent): Offsets {
             val parent = host.parent
