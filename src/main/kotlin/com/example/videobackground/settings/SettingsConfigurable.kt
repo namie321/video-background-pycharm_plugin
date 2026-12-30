@@ -221,7 +221,7 @@ private class SettingsPanel(initial: SettingsState) {
     }
 
     private fun chooseVideoFile() {
-        val descriptor = FileChooserDescriptorFactory.createSingleFileDescriptor()
+        val descriptor = FileChooserDescriptorFactory.singleFile()
             .withTitle("Select Video Background")
             .withFileFilter { virtualFile ->
                 val extension = virtualFile.extension?.lowercase()

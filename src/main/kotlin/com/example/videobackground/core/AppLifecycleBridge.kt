@@ -7,11 +7,11 @@ import com.intellij.ide.AppLifecycleListener
  * frame registrations when IDE windows are created or closed.
  */
 class AppLifecycleBridge : AppLifecycleListener {
-    override fun appStarted() {
+    override fun appFrameCreated(commandLineArgs: List<String>) {
         VideoBackgroundService.getInstance().requestRefreshFrames()
     }
 
-    override fun appFrameCreated(commandLineArgs: List<String>) {
+    override fun welcomeScreenDisplayed() {
         VideoBackgroundService.getInstance().requestRefreshFrames()
     }
 

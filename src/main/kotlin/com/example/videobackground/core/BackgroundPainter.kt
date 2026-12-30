@@ -61,8 +61,7 @@ data class RenderedFrame(
 }
 
 /**
- * Lightweight IntelliJ [AbstractPainter] installed via
- * `IdeBackgroundUtil.createTemporaryBackgroundTransform`.
+ * Lightweight IntelliJ [AbstractPainter] installed via [BackgroundTransform].
  *
  * The EDT only draws the latest prepared opaque image; all heavy work happens on the
  * renderer/decoder threads.

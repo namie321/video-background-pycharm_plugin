@@ -175,8 +175,6 @@ class VideoBackgroundService : Disposable {
         })
 
         busConnection.subscribe(ProjectManager.TOPIC, object : ProjectManagerListener {
-            override fun projectOpened(project: Project) = requestRefreshFrames()
-
             override fun projectClosed(project: Project) = requestRefreshFrames()
         })
 
@@ -436,7 +434,7 @@ class VideoBackgroundService : Disposable {
 
         window?.addWindowListener(listener)
         try {
-            IdeBackgroundUtil.createTemporaryBackgroundTransform(host, target.painter, registration)
+            BackgroundTransform.install(host, target.painter, registration)
         } catch (t: Throwable) {
             logger.warn("Cannot install video background painter", t)
             window?.removeWindowListener(listener)

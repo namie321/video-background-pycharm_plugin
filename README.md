@@ -5,7 +5,7 @@ A PyCharm plugin that plays a video or animated image as a background layer of t
 - **Full window** (default) — the media covers the entire IDE window, behind all UI (project tree, toolbars, editor, tool windows, status bar), so editor text and controls stay fully readable.
 - **Editor** — the media is restricted to the editor area (editor tabs and editor content); tool windows, toolbars and the status bar keep the normal IDE background.
 
-The plugin uses JavaCV/FFmpeg for decoding and IntelliJ's `IdeBackgroundUtil.createTemporaryBackgroundTransform` for painting. Native FFmpeg libraries for Windows, macOS and Linux are bundled in the plugin archive.
+The plugin uses JavaCV/FFmpeg for decoding and IntelliJ's public global Swing graphics transform (`JBSwingUtilities.addGlobalCGTransform`) for painting. Native FFmpeg libraries for Windows, macOS and Linux are bundled in the plugin archive.
 
 ## Installation
 
@@ -158,9 +158,10 @@ gradlew / gradlew.bat / gradle/wrapper/
 src/main/resources/META-INF/plugin.xml
 src/main/kotlin/com/example/videobackground/
   core/       FrameBuffer, FpsLimiter, FillGeometry, VideoDecoder,
-              BackgroundRenderer, BackgroundPainter, PauseController,
-              SlowFrameDetector, BoxBlur/ImageEffects, VideoBackgroundService,
-              AppLifecycleBridge, VideoBackgroundStartupActivity
+              BackgroundRenderer, BackgroundPainter, BackgroundTransform,
+              PauseController, SlowFrameDetector, BoxBlur/ImageEffects,
+              VideoBackgroundService, AppLifecycleBridge,
+              VideoBackgroundStartupActivity
   settings/   SettingsState (+ enums/converters), VideoBackgroundSettingsService,
               SettingsConfigurable
 src/test/kotlin/com/example/videobackground/
