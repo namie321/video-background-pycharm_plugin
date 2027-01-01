@@ -1,6 +1,6 @@
-# Video Background Plugin for PyCharm
+# Video Background for JetBrains IDEs
 
-A PyCharm plugin that plays a video or animated image as a background layer of the IDE, with two display modes:
+A plugin for IntelliJ Platform-based JetBrains IDEs (IntelliJ IDEA, PyCharm, WebStorm, PhpStorm, GoLand, CLion, RubyMine, Rider, DataGrip, RustRover, Aqua and others) that plays a video or animated image as a background layer of the IDE, with two display modes:
 
 - **Full window** (default) — the media covers the entire IDE window, behind all UI (project tree, toolbars, editor, tool windows, status bar), so editor text and controls stay fully readable.
 - **Editor** — the media is restricted to the editor area (editor tabs and editor content); tool windows, toolbars and the status bar keep the normal IDE background.
@@ -9,20 +9,20 @@ The plugin uses JavaCV/FFmpeg for decoding and IntelliJ's public global Swing gr
 
 ## Installation
 
-- **JetBrains Marketplace:** <https://plugins.jetbrains.com/plugin/37858-video-background> — in PyCharm open **Settings → Plugins → Marketplace**, search for **Video Background** and click **Install**.
+- **JetBrains Marketplace:** <https://plugins.jetbrains.com/plugin/37858-video-background> — in your IDE open **Settings → Plugins → Marketplace**, search for **Video Background for JetBrains IDEs** and click **Install**.
 - **GitHub Release:** download `video-background-plugin-1.0.1.zip` from <https://github.com/namie321/video-background-pycharm_plugin/releases> and use **Settings → Plugins → ⚙ → Install Plugin from Disk...**.
 
 ## Requirements
 
-- PyCharm 2025.1 or newer (build `251+`, plugin `until-build` is open-ended)
+- Any IntelliJ Platform-based IDE 2025.1 or newer (build `251+`, plugin `until-build` is open-ended): IntelliJ IDEA, PyCharm, WebStorm, PhpStorm, GoLand, CLion, RubyMine, Rider, DataGrip, RustRover, Aqua and other compatible JetBrains products
 - JDK 21 for building
 - Gradle Wrapper 8.13 (included in this repository)
 
 The build uses the local PyCharm installation at
-`C:/Program Files/JetBrains/PyCharm 2025.1.1.1` when it exists. If your PyCharm is installed elsewhere
+`C:/Program Files/JetBrains/PyCharm 2025.1.1.1` as its IntelliJ Platform SDK when it exists. If PyCharm is installed elsewhere
 (or you build on CI), the build automatically falls back to downloading PyCharm Community 2025.1 from
 JetBrains repositories; you can also point the `localPycharm` variable in `build.gradle.kts` at your
-own installation.
+own IntelliJ Platform IDE installation.
 
 ## Supported formats
 
@@ -132,9 +132,9 @@ Run a development IDE instance with the plugin installed:
 ### Installing the built plugin
 
 1. Run `buildPlugin`.
-2. In PyCharm open **Settings → Plugins → ⚙ → Install Plugin from Disk...**
+2. In your IDE open **Settings → Plugins → ⚙ → Install Plugin from Disk...**
 3. Select `build/distributions/video-background-plugin-1.0.1.zip`.
-4. Restart PyCharm if prompted.
+4. Restart the IDE if prompted.
 5. Configure the background under **Settings → Appearance & Behavior → Video Background**.
 
 ## Manual integration checklist (`runIde`)
@@ -173,9 +173,9 @@ src/test/kotlin/com/example/videobackground/
 ## Distribution
 
 - **GitHub Releases**: <https://github.com/namie321/video-background-pycharm_plugin/releases> (zip produced by `buildPlugin`).
-- **JetBrains Marketplace**: <https://plugins.jetbrains.com/plugin/37858-video-background> (PyCharm 2025.1+, build 251+).
+- **JetBrains Marketplace**: <https://plugins.jetbrains.com/plugin/37858-video-background> (IntelliJ Platform 2025.1+, build 251+).
 
-The plugin descriptor declares only `com.intellij.modules.platform`, so it can be installed in PyCharm 2025.1+ without extra plugin dependencies.
+The plugin descriptor declares only `com.intellij.modules.platform`, so it can be installed in any IntelliJ Platform-based IDE 2025.1+ without extra plugin dependencies. The build and automated verification use PyCharm 2025.1.1.1 as the reference IDE.
 
 ## License
 

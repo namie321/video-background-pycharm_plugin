@@ -1,10 +1,11 @@
 <idea-plugin>
     <id>io.github.namie321.videobackground</id>
-    <name>Video Background</name>
+    <name>Video Background for JetBrains IDEs</name>
     <vendor url="https://github.com/namie321/video-background-pycharm_plugin">namie321</vendor>
 
     <description><![CDATA[
-        <p>Animated video background for the PyCharm IDE window.</p>
+        <p>Animated video background for JetBrains IDEs built on the IntelliJ Platform
+        (IntelliJ IDEA, PyCharm, WebStorm, PhpStorm and other compatible products).</p>
         <p>Supports MP4, WebM, MOV, animated WebP, APNG and AVIF files rendered behind
         the IDE interface (below editors, tool windows, panels and controls).</p>
         <p>Configurable full-window or editor-only display area, opacity, blur, darkening,

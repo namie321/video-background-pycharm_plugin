@@ -29,7 +29,7 @@ val localPycharm = file("C:/Program Files/JetBrains/PyCharm 2025.1.1.1")
 
 dependencies {
     intellijPlatform {
-        // The plugin targets PyCharm 2025.1+ (build 251+).
+        // The plugin targets IntelliJ Platform 2025.1+ (build 251+); PyCharm is used as the local build/test IDE.
         if (localPycharm.isDirectory) {
             local(localPycharm)
         } else {
@@ -68,7 +68,7 @@ intellijPlatform {
 
     pluginConfiguration {
         id = "io.github.namie321.videobackground"
-        name = "Video Background"
+        name = "Video Background for JetBrains IDEs"
         version = "1.0.1"
 
         ideaVersion {
