@@ -10,7 +10,7 @@ The plugin uses JavaCV/FFmpeg for decoding and IntelliJ's public global Swing gr
 ## Installation
 
 - **JetBrains Marketplace:** <https://plugins.jetbrains.com/plugin/37858-video-background> — in your IDE open **Settings → Plugins → Marketplace**, search for **Video Background for JetBrains IDEs** and click **Install**.
-- **GitHub Release:** download `video-background-plugin-1.0.1.zip` from <https://github.com/namie321/video-background-plugin/releases> and use **Settings → Plugins → ⚙ → Install Plugin from Disk...**.
+- **GitHub Release:** download `video-background-plugin-1.0.1.zip` from <https://github.com/namie321/video-background-for-jetbrains-ides/releases> and use **Settings → Plugins → ⚙ → Install Plugin from Disk...**.
 
 ## Requirements
 
@@ -172,7 +172,7 @@ src/test/kotlin/com/example/videobackground/
 
 ## Distribution
 
-- **GitHub Releases**: <https://github.com/namie321/video-background-plugin/releases> (zip produced by `buildPlugin`).
+- **GitHub Releases**: <https://github.com/namie321/video-background-for-jetbrains-ides/releases> (zip produced by `buildPlugin`).
 - **JetBrains Marketplace**: <https://plugins.jetbrains.com/plugin/37858-video-background> (IntelliJ Platform 2025.1+, build 251+).
 
 The plugin descriptor declares only `com.intellij.modules.platform`, so it can be installed in any IntelliJ Platform-based IDE 2025.1+ without extra plugin dependencies. The build and automated verification use PyCharm 2025.1.1.1 as the reference IDE.

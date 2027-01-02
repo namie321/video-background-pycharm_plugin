@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>io.github.namie321.videobackground</id>
     <name>Video Background for JetBrains IDEs</name>
-    <vendor url="https://github.com/namie321/video-background-plugin">namie321</vendor>
+    <vendor url="https://github.com/namie321/video-background-for-jetbrains-ides">namie321</vendor>
 
     <description><![CDATA[
         <p>Animated video background for JetBrains IDEs built on the IntelliJ Platform
